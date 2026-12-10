@@ -53,6 +53,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         method: (config.method || "GET").toUpperCase(),
         url: config.url,
         params: config.params,
+        data: config.data,
       });
       tokenCount += 1;
       return createMockResponse(config, {
@@ -143,6 +144,34 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         authRequests[0].url,
         "https://sandbox.example.com/v2/oauth2/token"
       );
+    });
+
+    it("sends credentials in the form body, not in the URL", async function () {
+      const { client, authRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {})
+      );
+      client.apiCredentials = { clientId: "id", clientSecret: "ab&cd+ef=#" };
+      await client.authenticate();
+      assert.strictEqual(authRequests[0].params, undefined);
+      assert.ok(!authRequests[0].url.includes("?"));
+      const body = new URLSearchParams(String(authRequests[0].data));
+      assert.strictEqual(body.get("grant_type"), "client_credentials");
+      assert.strictEqual(body.get("client_id"), "id");
+      assert.strictEqual(body.get("client_secret"), "ab&cd+ef=#");
+    });
+
+    it("rejects when the token endpoint returns an unusable response", async function () {
+      const client = new HelpScoutClient({ clientId: "id", clientSecret: "s" });
+      const bodies = ["<html>Bad Gateway</html>", "", {}, { access_token: "t" }];
+      for (const body of bodies) {
+        axios.defaults.adapter = async (config) =>
+          createMockResponse(config, body);
+        await assert.rejects(
+          () => client.authenticate(),
+          /invalid response from the OAuth2 token endpoint/
+        );
+        assert.strictEqual(client.apiTokens, undefined);
+      }
     });
 
     it("throws when credentials are empty", async function () {

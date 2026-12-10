@@ -178,17 +178,30 @@ class HelpScoutClient {
     const response = await axios({
       url: this.options.baseUrl + "oauth2/token",
       method: "POST",
-      params: {
+      // Sent as a form body so the credentials stay out of the URL.
+      data: new URLSearchParams({
         grant_type: "client_credentials",
         client_id: this.apiCredentials.clientId,
         client_secret: this.apiCredentials.clientSecret,
-      },
+      }),
     });
 
+    const tokenData = response.data;
+    const expiresIn = Number(tokenData?.expires_in);
+    if (
+      typeof tokenData?.access_token !== "string" ||
+      tokenData.access_token === "" ||
+      !Number.isFinite(expiresIn)
+    ) {
+      throw new Error(
+        "HelpScout API returned an invalid response from the OAuth2 token endpoint"
+      );
+    }
+
     this.apiTokens = {
-      accessToken: response.data.access_token,
-      refreshToken: response.data.refresh_token,
-      expiresAt: response.data.expires_in * 1000 + Date.now(),
+      accessToken: tokenData.access_token,
+      refreshToken: tokenData.refresh_token,
+      expiresAt: expiresIn * 1000 + Date.now(),
     };
 
     return this.apiTokens;
