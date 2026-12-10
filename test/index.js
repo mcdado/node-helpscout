@@ -15,6 +15,7 @@ if (!clientId || !clientSecret) {
 }
 
 let customerId;
+let existingCustomerFirstName;
 let conversationId;
 let mailboxId;
 
@@ -72,8 +73,7 @@ describe("Authentication", function () {
 });
 
 describe("List", function () {
-  it("Can List Mailboxes", async function () {
-    await instance.authenticate();
+  it("Can List Mailboxes (v2)", async function () {
     const mailboxes = await instance.list("mailboxes");
     mailboxId = mailboxes[0].id;
 
@@ -83,9 +83,10 @@ describe("List", function () {
     );
   });
 
-  it("Can List Conversations", async function () {
-    await instance.authenticate();
-    const conversations = await instance.list("conversations");
+  it("Can List Conversations (v3)", async function () {
+    const conversations = await instance.list("conversations", {
+      status: "all",
+    });
     conversationId = conversations[0].id;
 
     assert(
@@ -94,15 +95,59 @@ describe("List", function () {
     );
   });
 
-  it("Can List Customers", async function () {
-    await instance.authenticate();
+  it("Can List Conversations Page with Cursor Metadata (v3)", async function () {
+    const page = await instance.listPage("conversations", {
+      status: "all",
+      sortField: "createdAt",
+      sortOrder: "desc",
+    });
+
+    assert(Array.isArray(page.items) && page.items.length > 0);
+    assert.strictEqual(typeof page.hasMore, "boolean");
+    assert(page.links && typeof page.links === "object");
+  });
+
+  it("Can List Customers (v3)", async function () {
     const customers = await instance.list("customers");
     customerId = customers[0].id;
+    existingCustomerFirstName = customers[0].firstName;
 
     assert(
       customers && Array.isArray(customers) && customers.length > 0,
       "No customers found"
     );
+  });
+
+  it("Can List Customers Page with Cursor Metadata (v3)", async function () {
+    const page = await instance.listPage("customers");
+
+    assert(Array.isArray(page.items) && page.items.length > 0);
+    assert.strictEqual(typeof page.hasMore, "boolean");
+    assert(page.links && typeof page.links === "object");
+  });
+});
+
+describe("Search (v3)", function () {
+  it("Can Search Conversations (v3)", async function () {
+    const page = await instance.searchPage(
+      "conversations",
+      "status:active OR status:closed OR status:pending"
+    );
+
+    assert(Array.isArray(page.items));
+    assert.strictEqual(typeof page.hasMore, "boolean");
+    assert(page.links && typeof page.links === "object");
+  });
+
+  it("Can Search Customers (v3)", async function () {
+    const query = existingCustomerFirstName
+      ? `firstName:"${existingCustomerFirstName.replace(/"/g, '\\"')}"`
+      : 'firstName:"Testing"';
+    const page = await instance.searchPage("customers", query);
+
+    assert(Array.isArray(page.items));
+    assert.strictEqual(typeof page.hasMore, "boolean");
+    assert(page.links && typeof page.links === "object");
   });
 });
 
@@ -137,12 +182,12 @@ describe("Create", function () {
 });
 
 describe("Get", function () {
-  it("Get Customer", async function () {
+  it("Get Customer (v2)", async function () {
     const foundCustomer = await instance.get("customers", customerId);
     assert(foundCustomer);
   });
 
-  it("Get Conversation", async function () {
+  it("Get Conversation (v3)", async function () {
     const foundConversation = await instance.get(
       "conversations",
       conversationId
@@ -150,7 +195,28 @@ describe("Get", function () {
     assert(foundConversation);
   });
 
-  it("Get Mailbox", async function () {
+  it("List Conversation Threads (v3)", async function () {
+    const threads = await instance.list(
+      "threads",
+      undefined,
+      "conversations",
+      conversationId
+    );
+    assert(Array.isArray(threads) && threads.length > 0, "No threads found");
+
+    const threadsViaGet = await instance.get(
+      "conversations",
+      conversationId,
+      undefined,
+      "threads"
+    );
+    assert(
+      Array.isArray(threadsViaGet) && threadsViaGet.length > 0,
+      "No threads found via get()"
+    );
+  });
+
+  it("Get Mailbox (v2)", async function () {
     const mailbox = await instance.get("mailboxes", mailboxId);
     assert(mailbox);
   });
