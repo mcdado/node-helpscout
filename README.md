@@ -1,14 +1,15 @@
-# Help Scout Mailbox API 2.0 Client - Node.js
+# Help Scout Mailbox API Client - Node.js
 
 [![publish node package to npm](https://github.com/mcdado/node-helpscout/actions/workflows/publish_on_release.yml/badge.svg)](https://github.com/mcdado/node-helpscout/actions/workflows/publish_on_release.yml)
 
 ## About this Module
 
-This module was built to make using [Help Scout's Inbox API 2.0](https://developer.helpscout.com/mailbox-api/)
-endpoints as easy as possible.
+This module was built to make using [Help Scout's Mailbox (Inbox) API](https://developer.helpscout.com/mailbox-api/)
+endpoints as easy as possible, automatically routing supported resources to **v3 endpoints** while keeping all other
+endpoints on **v2**.
 
-It contains wrappers around each type of endpoint (Create, List, Update, etc.) to manage the authentication,
-error handling, and other stuff you probably don't want to spend a lot of time coding for.
+It contains wrappers around each type of endpoint (Create, List, Search, Get, Update, Delete, etc.) to manage
+authentication, cursor-based and page-based pagination, rate-limit retries, and error handling.
 
 This module supports the Client Credentials Flow authentication method which is suited for apps you can create and
 manage, ideally suited for internal projects.
@@ -32,39 +33,132 @@ under your profile in Help Scout. We won't be using the OAuth flow so the redire
 All API Methods are made available via a Help Scout _Client_. Once you create your OAuth2 application, we'll use the
 App Id and Secret provided to authenticate your API Calls.
 
-It may look something like this when you're done:
-
 ```js
-const NodeHelpScout = require("node-helpscout");
+const HelpScoutClient = require("node-helpscout").default;
+const { HelpScoutApiError } = require("node-helpscout");
 
-const HelpScoutClient = new NodeHelpScout({
-    clientId: process.env.HELPSCOUT_CLIENT_ID,
-    clientSecret: process.env.HELPSCOUT_APP_SECRET,
+const client = new HelpScoutClient({
+  clientId: process.env.HELPSCOUT_CLIENT_ID,
+  clientSecret: process.env.HELPSCOUT_CLIENT_SECRET,
 });
 ```
 
-🎉 **Awesome**! You now have a client that can use all of the helper methods below.
+Or with TypeScript / ES modules:
+
+```ts
+import HelpScoutClient, {
+  HelpScoutApiError,
+  type PaginatedResponse,
+  type ListConversationsParams,
+} from "node-helpscout";
+
+const client = new HelpScoutClient({
+  clientId: process.env.HELPSCOUT_CLIENT_ID!,
+  clientSecret: process.env.HELPSCOUT_CLIENT_SECRET!,
+});
+```
+
+### Client Options
+
+An optional second argument lets you customize base URLs, rate-limit / backoff delay, request timeout, and retry count:
+
+```ts
+const client = new HelpScoutClient(
+  { clientId, clientSecret },
+  {
+    baseUrl: "https://api.helpscout.net/v2/", // defaults to v2
+    baseUrlV3: "https://api.helpscout.net/v3/", // derived automatically if baseUrl ends with /v2/
+    rateLimit: 200, // base ms delay for exponential backoff & fallback when Retry-After is absent
+    timeout: 30000, // request timeout in ms (applied to API and OAuth2 token requests)
+    maxRetries: 3, // max retries for 429 (all methods) and 5xx / transient network errors on idempotent methods (GET/HEAD/OPTIONS/PUT/DELETE)
+    includeErrorDetails: false, // opt in (true) to preserve rejectedValue, raw response data & raw AxiosError cause for debugging
+  }
+);
+```
+
+## Error Handling (`HelpScoutApiError`)
+
+In v3.0.0+, Help Scout HTTP errors are wrapped in an exported `HelpScoutApiError` instead of leaking raw `AxiosError` objects:
+
+- **`status`**: HTTP status code from Help Scout (e.g., `400`, `401`, `404`, `429`, `500`).
+- **`message`**: Human-readable error message from Help Scout's response body.
+- **`logRef`**: Help Scout error UUID reference (when present) for support troubleshooting.
+- **`_embedded.errors`**: Array of `{ path, message }` validation details with `rejectedValue` **stripped by default** so customer PII never leaks into logs or error trackers.
+- **`response` / `cause`**: Accessible on the error instance as non-enumerable properties (excluded from `JSON.stringify(err)`). By default (`includeErrorDetails: false`), `response.data._embedded.errors` also strips `rejectedValue` and `cause` is a scrubbed `Error` without request headers, credentials, or raw payloads so `console.error` / Rollbar / Sentry traversing `error.cause` cannot leak PII or Bearer tokens.
+- **Opt-in debugging (`includeErrorDetails: true`)**: Pass `{ includeErrorDetails: true }` in `ClientOptions` when you want `rejectedValue` and `source` preserved on `_embedded.errors`, raw `response.data`, and the full original `AxiosError` attached on `err.cause`.
+
+```ts
+try {
+  await client.get("conversations", 999999999);
+} catch (err) {
+  if (err instanceof HelpScoutApiError) {
+    console.error(err.status, err.message, err.logRef, err._embedded.errors);
+  }
+}
+```
+
+## API v3 Endpoint Routing
+
+Help Scout's Mailbox API selectively exposes performance-optimized **v3** endpoints alongside **v2** endpoints
+(see the [Help Scout Mailbox API Changelog](https://developer.helpscout.com/mailbox-api/changelog/)).
+`HelpScoutClient` automatically routes the following endpoints to `/v3/`:
+
+| Endpoint | Method Call | Pagination |
+| --- | --- | --- |
+| `GET /v3/customers` | `list("customers", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
+| `GET /v3/customers/search` | `search("customers", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
+| `GET /v3/conversations` | `list("conversations", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
+| `GET /v3/conversations/search` | `search("conversations", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
+| `GET /v3/conversations/{id}` | `get("conversations", id, embed)` | Single resource |
+| `GET /v3/conversations/{id}/threads` | `list("threads", params, "conversations", id)` or `get("conversations", id, undefined, "threads")` | Page (`page`, `_links.next`) |
+
+All other endpoints — including OAuth2 (`/v2/oauth2/token`), mailboxes, views, folders, `GET /v2/customers/{id}`,
+organization sub-resources (`/v2/organizations/{id}/customers` and `/conversations`), users, tags, webhooks,
+and all `POST` / `PUT` / `PATCH` / `DELETE` mutations — continue using `/v2/`.
+
+### Notable v2 → v3 Parameter Changes
+
+- **List Conversations (v3):** Uses typed parameters only (`inboxId` instead of `mailbox`, `assignedId` instead of
+  `assigned_to`, plus `contactId`, `status`, `tag`, `email`, `number`, `viewId`, `embed`, `sortField`, `sortOrder`,
+  `createdSince`, `modifiedSince`, `customFieldsByIds` — which requires a single `inboxId` — and `cursor`).
+  The legacy `query` and `folder` parameters (along with v2 names `mailbox`, `assigned_to`, and `page`) are rejected
+  both at compile time (TypeScript `never`) and at runtime with a descriptive error — use `search("conversations", ...)`
+  for query expressions.
+- **List Customers (v3):** Uses exact, case-insensitive typed filters (`firstName`, `lastName`, `email`, `createdSince`,
+  `modifiedSince`, `cursor`), always sorts newest-first by `createdAt`, and no longer supports mailbox filtering.
+  Removed v2 params (`query`, `mailbox`, `assigned_to`, `folder`, `page`) are rejected both in TypeScript and at runtime.
+  Use `search("customers", ...)` for complex queries (such as `OR` logic, phone numbers, or background notes).
+- **Search Query Limit & Rate Limits:** Both `Search Conversations (v3)` and `Search Customers (v3)` enforce Help Scout's
+  **500-character** query limit client-side and count as **2 requests** toward your API rate limit.
+- **System Users & Merged Conversations:** `Get Conversation (v3)` and `List Threads (v3)` preserve `system_user` types on
+  `createdBy` / `assignee` / `assignedTo`, and `get("conversations", id)` follows same-origin `301 Moved Permanently`
+  redirects for merged conversations.
 
 ## Testing
 
-A full test suite is available for your convenience.
+Offline unit tests (no Help Scout credentials required):
 
-**Step 1:** Create a file called `.env` in the root directory of this project and add add `HELPSCOUT_CLIENT_ID` and
+```sh
+$ npm run build
+$ npm run test:unit
+```
+
+Full test suite (includes live Help Scout API integration tests):
+
+**Step 1:** Create a file called `.env` in the root directory of this project and add `HELPSCOUT_CLIENT_ID` and
 `HELPSCOUT_CLIENT_SECRET` to provide your Client Id and Secret obtained above.
 
 **Step 2:** Run the tests
 
 ```sh
+$ npm run test:integration
+# or run both unit and integration suites:
 $ npm test
 ```
 
-The output should look something like this:
-
-![all tests passing](./test-results.png)
-
 ## Features
 
-This library returns **promises** to allow use of async/await. TypeScript **type definitions** are provided for all the methods.
+This library returns **promises** to allow use of async/await. TypeScript **type definitions** are provided for all methods and v3 query parameters.
 
 # HTTP Methods
 
@@ -73,124 +167,213 @@ This library returns **promises** to allow use of async/await. TypeScript **type
 Create a new Resource.
 
 ```js
-await HelpScoutClient.create(resource, data, parentResource, parentResourceId);
+await client.create(resource, data, parentResource, parentResourceId);
 ```
 
-**resource:** Type of Resource to create ("conversations", "customers", ..)
+**resource:** Type of Resource to create (`"conversations"`, `"customers"`, ..)
 
 **data:** Object containing the resource data
 
 **parentResource:** Optional field to support resources that are created below an existing resource.
 
-**parentResourceId:** Optional field indicating Id the parent resource that this resource should be created under.
+**parentResourceId:** Optional field indicating Id of the parent resource that this resource should be created under.
 
 **Example: Create a new Customer**
 
 ```js
 const customer = {
-    firstName: "John",
-    lastName: "Doe",
-    emails: [{ type: "work", value: "johndoe@gmail.com" }],
+  firstName: "John",
+  lastName: "Doe",
+  emails: [{ type: "work", value: "johndoe@gmail.com" }],
 };
 
-const customerId = await HelpScoutClient.create("customers", customer);
+const customerId = await client.create("customers", customer);
 ```
 
-**Example2: Create a new note in a conversation**
+**Example 2: Create a new note in a conversation**
 
 ```js
 const conversationId = 123456789;
-await HelpScoutClient.create(
-    "notes",
-    { text: "An example note." },
-    "conversations",
-    conversationId
+await client.create(
+  "notes",
+  { text: "An example note." },
+  "conversations",
+  conversationId
 );
 ```
 
 _Note: [No id is passed from Help Scout](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/#response) when creating child objects like notes._
 
-## list();
+## list(), listPage(), and listAll();
 
-Get a list of Resources, this module handles the pagination and rate-limiting for you. If no results are returned, an empty array is returned.
+### `list()` — Single page of resources
+
+Returns the items array from a single page (empty array if no results).
 
 ```js
-const resourceArray = await HelpScoutClient.list(
-    resource,
-    queryParams,
-    parentResource,
-    parentResourceId
+const items = await client.list(
+  resource,
+  queryParams,
+  parentResource,
+  parentResourceId
 );
 ```
 
-**resource:** Type of Resource to list ("conversations", "customers", ..)
+**resource:** Type of Resource to list (`"conversations"`, `"customers"`, `"mailboxes"`, `"threads"`, ..)
 
-**queryParams:** Query String to use - Help Scout supports a ton of super cool, super complex query strings like
-[this](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list/#query)
-or [this](https://developer.helpscout.com/mailbox-api/endpoints/customers/list/#query).
-This parameter expects a string to put after the "?" in the request, do _not_ include the "?" mark in the string
-you pass in.
+**queryParams:** Optional object (recommended), `URLSearchParams`, or query string (without leading `?`). Array values in object params (such as `inboxId: [1, 2]` or `tag: ["vip", "billing"]`) are automatically joined with commas.
 
-**parentResource:** Optional field to support resources that are created below an existing resource.
+**parentResource:** Optional parent resource name (e.g., `"conversations"`, `"mailboxes"`, `"organizations"`).
 
-**parentResourceId:** Optional field indicating Id the parent resource that this resource should be created under.
+**parentResourceId:** Optional parent resource ID.
 
-**Example: Get all Mailboxes**
+**Examples:**
 
 ```js
-const mailboxArray = await HelpScoutClient.list("mailboxes");
+// Get all Mailboxes (v2)
+const mailboxes = await client.list("mailboxes");
+
+// List active Conversations in specific inboxes, sorted by modifiedAt (v3)
+const conversations = await client.list("conversations", {
+  inboxId: [123, 456],
+  status: "active",
+  sortField: "modifiedAt",
+  sortOrder: "desc",
+});
+
+// List Customers filtered by email (v3)
+const customers = await client.list("customers", {
+  email: "john@appleseed.com",
+});
+
+// List Threads for a Conversation (v3)
+const threads = await client.list(
+  "threads",
+  undefined,
+  "conversations",
+  conversationId
+);
 ```
 
-**Example: Get all Customers**
+### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
+
+`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages:
 
 ```js
-const customersArray = await HelpScoutClient.list("customers", null, "", "");
+let page = await client.listPage("threads", undefined, "conversations", conversationId);
+while (page) {
+  console.log(`Fetched ${page.items.length} threads`);
+  page = await client.fetchNextPage(page);
+}
+```
+
+You can also pass `page.nextCursor` directly on cursor-based endpoints:
+
+```js
+let cursor;
+do {
+  const page = await client.listPage("customers", {
+    createdSince: "2026-01-01T00:00:00Z",
+    cursor,
+  });
+
+  console.log(`Fetched ${page.items.length} customers`);
+  cursor = page.nextCursor;
+} while (cursor);
+```
+
+### `listAll()` — Auto-paginate all pages
+
+Automatically follows `_links.next` across all pages (works for both v3 cursor pagination and v2/threads page pagination) and returns the combined array. Optionally pass `{ maxPages, delayMs }` as the 5th argument:
+
+```js
+const allOpenConversations = await client.listAll(
+  "conversations",
+  { status: "open", sortField: "createdAt", sortOrder: "desc" },
+  undefined,
+  undefined,
+  { maxPages: 10, delayMs: 200 }
+);
+```
+
+## search(), searchPage(), and searchAll();
+
+Dedicated wrappers for Help Scout's v3 search endpoints (`GET /v3/conversations/search` and `GET /v3/customers/search`).
+
+```js
+// Single page of matching conversations
+const conversations = await client.search(
+  "conversations",
+  '(NOT status:closed) AND tag:"vip"',
+  {
+    sortField: "waitingSince",
+    sortOrder: "asc",
+    embed: "threads",
+  }
+);
+
+// Single page of matching customers with cursor metadata
+const customerPage = await client.searchPage(
+  "customers",
+  '(firstName:"John") OR (phone:5551234)'
+);
+
+// Auto-paginate all matching conversations (up to maxPages)
+const allMatches = await client.searchAll(
+  "conversations",
+  'status:active AND tag:"billing"',
+  { sortField: "modifiedAt", sortOrder: "desc" },
+  { maxPages: 5 }
+);
 ```
 
 ## get();
 
-Get a specific resource based on an id
+Get a specific resource based on an id.
 
 ```js
-const resource = await HelpScoutClient.get(
-    type,
-    resourceId,
-    embeddables,
-    subType
+const resource = await client.get(
+  resource,
+  resourceId,
+  embed,
+  subResource,
+  subResourceId
 );
 ```
 
-**resource:** Type of Resource to get ("conversations", "customers", ..)
+**resource:** Type of Resource to get (`"conversations"`, `"customers"`, `"mailboxes"`, ..)
 
 **resourceId:** Id of the resource you'd like to retrieve.
 
-**embeddables:** On certain endpoints like Customers,
-[Help Scout requires you explicitly ask for any lists of related resources](https://developer.helpscout.com/mailbox-api/endpoints/customers/get/#url-parameters).
-Pass in an array of related resource labels (as strings) to have those included in the object that comes back, see Example 1 below.
+**embed:** Optional array of related resource labels (or single string) to embed in the response (e.g., `["threads"]` on conversations, `["emails", "social_profiles"]` on customers).
 
-**subType:** Optional field for certain endpoints to return an **array** of Resources below the Resource you're getting,
-see Example 2 below.
+**subResource:** Optional sub-resource name (e.g., `"threads"`, `"folders"`, `"views"`). When `subResourceId` is omitted and `_embedded[subResource]` is present, the embedded array is returned directly.
 
-**Example 1: Get Customers with Emails and Social Profiles**
+**subResourceId:** Optional ID of a specific sub-resource item (e.g., a custom view ID under a mailbox).
 
-```js
-const customer = await HelpScoutClient.get(
-    "customers",
-    123456789,
-    ["emails", "social_profiles"],
-    ""
-);
-```
-
-**Example 2: Get Folders in a Mailbox**
+**Examples:**
 
 ```js
-const foldersArr = await HelpScoutClient.get(
-    "mailboxes",
-    166129,
-    "",
-    "folders"
+// Get Conversation with embedded threads (v3)
+const conversation = await client.get("conversations", 123456789, ["threads"]);
+
+// Get full Threads for a Conversation (v3)
+const threads = await client.get(
+  "conversations",
+  123456789,
+  undefined,
+  "threads"
 );
+
+// Get Customer with Emails and Social Profiles (v2)
+const customer = await client.get("customers", 123456789, [
+  "emails",
+  "social_profiles",
+]);
+
+// Get Folders or Custom Views in a Mailbox (v2)
+const folders = await client.get("mailboxes", 166129, undefined, "folders");
+const views = await client.get("mailboxes", 166129, undefined, "views");
 ```
 
 ## updatePut();
@@ -199,137 +382,168 @@ For certain Help Scout Endpoints, you'll want to use the "PUT" method when updat
 The PUT method replaces all of the Resource's properties with the data you specify.
 
 ```js
-await HelpScoutClient.updatePut(
-    resource,
-    resourceId,
-    data,
-    parentResource,
-    parentResourceId
+await client.updatePut(
+  resource,
+  resourceId,
+  data,
+  parentResource,
+  parentResourceId
 );
 ```
-
-**resource:** Type of Resource to update ("conversations", "customers", ..)
-
-**resourceId:** Optional, Id of the resource you'd like to update. (i.e. Email Address for Customer)
-
-**data:** Object containing the resource data that will replace the current data
-
-**parentResource:** Optional field to support resources that are updated below an existing resource.
-
-**parentResourceId:** Optional field indicating Id the parent resource that this resource should be updated under.
 
 **Example: Update Email Address for a Customer**
 
 ```js
-await HelpScoutClient.updatePut(
-    "emails",
-    123456789,
-    {
-        type: "work",
-        value: "test4@gmail.com",
-    },
-    "customers",
-    987654321
+await client.updatePut(
+  "emails",
+  123456789,
+  {
+    type: "work",
+    value: "test4@gmail.com",
+  },
+  "customers",
+  987654321
 );
 ```
 
 ## updatePatch();
 
-For certain Help Scout Endpoints, you'll want to use the "PATCH" method when updating a Resource. The PATCH method updates specific Resource properties while leaving other properties untouched. I highly recommend reviewing [HelpScout's documentation of patching](https://developer.helpscout.com/mailbox-api/endpoints/conversations/update/).
+For certain Help Scout Endpoints, you'll want to use the "PATCH" method when updating a Resource. The PATCH method updates specific Resource properties while leaving other properties untouched. See [Help Scout's documentation of patching](https://developer.helpscout.com/mailbox-api/endpoints/conversations/update/).
 
 ```js
-await HelpScoutClient.updatePut(
-    resource,
-    resourceId,
-    data,
-    parentResource,
-    parentResourceId
+await client.updatePatch(
+  resource,
+  resourceId,
+  data,
+  parentResource,
+  parentResourceId
 );
 ```
-
-**resource:** Type of Resource to update ("conversations", "customers", ..)
-
-**resourceId:** Id of the resource you'd like to update.
-
-**data:** Object containing the resource data that will replace the current data
-
-**parentResource:** Optional field to support resources that are updated below an existing resource.
-
-**parentResourceId:** Optional field indicating Id the parent resource that this resource should be updated under.
 
 **Example: Update Conversation Subject Line**
 
 ```js
-await HelpScoutClient.updatePatch(
-    "conversations",
-    712477488,
-    {
-        op: "replace",
-        path: "/subject",
-        value: "Super cool new subject",
-    },
-    "",
-    ""
-);
+await client.updatePatch("conversations", 712477488, {
+  op: "replace",
+  path: "/subject",
+  value: "Super cool new subject",
+});
+```
+
+## delete();
+
+Delete a resource (optionally under a parent resource).
+
+```js
+await client.delete("conversations", 712477488);
+await client.delete("emails", 123456789, "customers", 987654321);
 ```
 
 # Business Helpers
 
-Some common operations require a couple of steps. The following methods simplify these operations with a simple call.
-For example, adding a note to a conversation. Try this:
+## addNoteToConversation();
 
-For example, adding a note to a conversation. I feel it's a better experience to support something like:
+Adds an internal note to a conversation (`POST /v2/conversations/{id}/notes`). Optionally forwards extra note fields such as `user`, `attachments`, `imported`, `createdAt`, and `status`:
 
 ```js
-await HelpScoutClient.addNoteToConversation(convoId, "Test Note");
+await client.addNoteToConversation(convoId, "Test Note");
+
+await client.addNoteToConversation(convoId, "Imported note with attachment", {
+  user: 12345,
+  status: "active",
+  imported: true,
+  createdAt: "2026-01-01T12:00:00Z",
+  attachments: [
+    { fileName: "log.txt", mimeType: "text/plain", data: "aGVsbG8=" },
+  ],
+});
 ```
 
-as opposed to
+## addReplyToConversation();
+
+Adds a reply thread to a conversation (`POST /v2/conversations/{id}/reply`):
 
 ```js
-await HelpScoutClient.create(
-    "notes",
-    { text: "Test Note" },
-    "conversations",
-    convoId
-);
+await client.addReplyToConversation(convoId, {
+  text: "Thanks for reaching out!",
+  customer: { id: customerId },
+  user: 12345,
+  draft: false,
+  status: "pending",
+  cc: ["cc@example.com"],
+});
+```
+
+## getAttachmentData();
+
+Fetches the base64-encoded file content of an attachment (`GET /v2/conversations/{id}/attachments/{attachmentId}/data`):
+
+```js
+const base64Data = await client.getAttachmentData(convoId, attachmentId);
+```
+
+## getConversationByNumber();
+
+Looks up a conversation by its human-readable conversation number (`GET /v3/conversations?number=...&status=all`) with an exact numeric match check, returning the conversation or `null`:
+
+```js
+const conversation = await client.getConversationByNumber(42105);
+// Optionally pass additional v3 list filters, e.g. embed:
+const withThreads = await client.getConversationByNumber(42105, {
+  embed: "threads",
+});
 ```
 
 # Public Base Methods
 
 ## authenticate();
 
-Note: This should never need to be called by your code directly, but it's provided if you ever need the access tokens for testing or debugging.
+Note: This is called automatically before requests using single-flight deduplication and a 60-second proactive expiry buffer, but it is exposed if you ever need the access tokens for testing or debugging.
 
 ```js
-HelpScoutClient.authenticate();
+await client.authenticate();
 ```
 
 The `apiTokens` property object has the following properties:
 
 ```ts
-HelpScoutClient.apiTokens: {
-    accessToken: string
-    refreshToken: string
-    expiresAt: number
+client.apiTokens: {
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: number;
 }
 ```
 
-"expiresAt" is the epoch expiration time calculated to make comparing to Date.now().
+`"expiresAt"` is the epoch expiration time (with a 60-second safety buffer subtracted) calculated for comparing against `Date.now()`.
 
 ## sendApiRequest();
 
-If you want to leverage the authentication that comes with the client, but need to query something super specific or not covered by this module, this method is for you.
+If you want to leverage the authentication, retries, and `HelpScoutApiError` handling that comes with the client for a custom endpoint:
 
 ```js
-HelpScoutClient.sendApiRequest(method, url, data);
+await client.sendApiRequest(method, url, data, params, requestOptions);
 ```
 
-**method:** HTTP Method (GET, POST, DELETE, etc.)
+**method:** HTTP Method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`)
 
-**url:** Full URL, including everything from https:// to the query string.
+**url:** Full URL, or a path relative to `options.baseUrl` (v2 by default) / `options.baseUrlV3` (when `requestOptions.version === "v3"`)
 
-**data:** For POST/PATCH/PUT requests, specify the data we should post to the URL
+**data:** Optional request body for `POST`/`PATCH`/`PUT` requests
+
+**params:** Optional query parameters object or `URLSearchParams`
+
+**requestOptions:** Optional `{ version?: "v2" | "v3", baseUrl?: string, timeout?: number }`
+
+```js
+// Custom relative v3 call without manually prepending client.options.baseUrlV3
+const res = await client.sendApiRequest(
+  "GET",
+  "conversations/123456",
+  undefined,
+  { embed: "threads" },
+  { version: "v3" }
+);
+```
 
 ## Help Wanted
 

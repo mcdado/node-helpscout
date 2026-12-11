@@ -1,37 +1,30 @@
 name: publish node package to npm
 on:
   release:
-    types: [created]
+    types: [published]
 jobs:
   publish_to_npm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      # Setup .npmrc file to publish to npm
-      - uses: actions/setup-node@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '16'
+          node-version: '20'
           registry-url: 'https://registry.npmjs.org'
-      - run: npm install
+      - run: npm ci
       - run: npm run build
-      - run: npm publish --access public
+      - run: npm run test:unit
+      - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-  # publish_to_github:
-  #   needs: publish_to_npm
-  #   runs-on: ubuntu-latest
-  #   permissions:
-  #     contents: read
-  #     packages: write
-  #   steps:
-  #     - uses: actions/checkout@v2
-  #     # Setup .npmrc file to publish to GitHub Packages
-  #     - uses: actions/setup-node@v2
-  #       with:
-  #         node-version: '16'
-  #         registry-url: 'https://npm.pkg.github.com'
-  #     # Publish to GitHub Packages
-  #     - run: npm install
-  #     - run: npm publish
-  #       env:
-  #         NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          case "$PKG_VERSION" in
+            *-*) IS_PRERELEASE="true" ;;
+          esac
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            npm publish --access public --tag next
+          else
+            npm publish --access public
+          fi

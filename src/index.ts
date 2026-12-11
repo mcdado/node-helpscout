@@ -1,14 +1,238 @@
-import axios, { type AxiosInstance } from "axios";
+import axios, {
+  type AxiosError,
+  type AxiosInstance,
+  type InternalAxiosRequestConfig,
+} from "axios";
+import { HelpScoutApiError } from "./errors";
+import type * as Types from "./types";
 
 // Defaults
-const BASE_URL = "https://api.helpscout.net/v2/";
+const BASE_URL_V2 = "https://api.helpscout.net/v2/";
+const BASE_URL_V3 = "https://api.helpscout.net/v3/";
 const RATE_LIMIT = 200; // tightest rate limit possible is 150 ms between calls
+const DEFAULT_TIMEOUT_MS = 30000;
+const DEFAULT_MAX_RETRIES = 3;
+const MAX_BACKOFF_MS = 30000;
+const MAX_REDIRECTS = 5;
+const TOKEN_EXPIRY_BUFFER_MS = 60000;
+const MAX_SEARCH_QUERY_LENGTH = 500;
 
-export default class HelpScoutClient {
+const EMBEDDED_KEY_SYMBOL = Symbol("helpScoutEmbeddedKey");
+
+const V3_LIST_RESOURCES = new Set([
+  "customers",
+  "customers/search",
+  "conversations",
+  "conversations/search",
+]);
+
+const SEARCH_RESOURCES = new Set<Types.SearchResource>([
+  "conversations",
+  "customers",
+]);
+
+const REMOVED_V2_LIST_PARAMS = [
+  "query",
+  "mailbox",
+  "assigned_to",
+  "folder",
+  "page",
+] as const;
+
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNABORTED",
+  "EPIPE",
+  "EAI_AGAIN",
+  "ERR_NETWORK",
+]);
+
+// RFC 9110 idempotent methods safe to replay on ambiguous 5xx / network failures.
+// Non-idempotent writes (POST, PATCH) are excluded so a dropped response after a
+// committed write cannot duplicate replies, notes, or resources.
+const IDEMPOTENT_HTTP_METHODS = new Set([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PUT",
+  "DELETE",
+]);
+
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _authRetried?: boolean;
+  _authToken?: string;
+  _retryCount?: number;
+  _redirectCount?: number;
+}
+
+interface ResolvedListEndpoint {
+  url: string;
+  embeddedKey: string;
+  v3ListResource?: "conversations" | "customers";
+  isV3Search?: boolean;
+}
+
+interface ResolvedGetEndpoint {
+  url: string;
+  normalizedSubResource: string;
+  hasSubResource: boolean;
+  hasSubResourceId: boolean;
+}
+
+function normalizeBaseUrl(url: string): string {
+  return url.endsWith("/") ? url : `${url}/`;
+}
+
+function deriveV3BaseUrl(v2BaseUrl: string): string {
+  if (/\/v2\/$/i.test(v2BaseUrl)) {
+    return v2BaseUrl.replace(/\/v2\/$/i, "/v3/");
+  }
+  return BASE_URL_V3;
+}
+
+function normalizeSegment(segment: string): string {
+  return segment.replace(/^\/+|\/+$/g, "");
+}
+
+function getLastSegment(path: string): string {
+  const parts = path.split("/");
+  return parts[parts.length - 1] || path;
+}
+
+function resolveUrl(href: string, baseUrl: string): string {
+  return new URL(href, baseUrl).toString();
+}
+
+function inferEmbeddedKeyFromUrl(url: string, baseUrl: string): string {
+  try {
+    const parsed = new URL(url, baseUrl);
+    const pathname = normalizeSegment(parsed.pathname);
+    if (
+      pathname.endsWith("/conversations/search") ||
+      pathname === "conversations/search"
+    ) {
+      return "conversations";
+    }
+    if (
+      pathname.endsWith("/customers/search") ||
+      pathname === "customers/search"
+    ) {
+      return "customers";
+    }
+    return getLastSegment(pathname);
+  } catch {
+    return getLastSegment(normalizeSegment(url.split("?")[0]));
+  }
+}
+
+function extractCursorFromUrl(
+  url: string | undefined,
+  baseUrl: string
+): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(url, baseUrl);
+    const cursor = parsed.searchParams.get("cursor");
+    return cursor !== null && cursor !== "" ? cursor : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getHeaderCaseInsensitive(headers: any, name: string): any {
+  if (!headers) {
+    return undefined;
+  }
+  if (typeof headers.get === "function") {
+    const value = headers.get(name);
+    if (value !== undefined && value !== null) {
+      return value;
+    }
+  }
+  const lower = name.toLowerCase();
+  if (headers[lower] !== undefined) {
+    return headers[lower];
+  }
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === lower) {
+      return headers[keys[i]];
+    }
+  }
+  return undefined;
+}
+
+function parseRetryAfterMs(headers: any, fallbackMs: number): number {
+  const raw =
+    getHeaderCaseInsensitive(headers, "x-ratelimit-retry-after") ??
+    getHeaderCaseInsensitive(headers, "retry-after");
+  if (raw !== undefined && raw !== null) {
+    const trimmed = String(raw).trim();
+    if (trimmed !== "") {
+      const seconds = Number(trimmed);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        return Math.ceil(seconds * 1000);
+      }
+      const dateMs = Date.parse(trimmed);
+      if (Number.isFinite(dateMs)) {
+        const deltaMs = dateMs - Date.now();
+        return deltaMs > 0 ? deltaMs : fallbackMs;
+      }
+    }
+  }
+  return fallbackMs;
+}
+
+function computeBackoffMs(baseMs: number, retryAttempt: number): number {
+  if (baseMs <= 0) {
+    return 0;
+  }
+  return Math.min(baseMs * Math.pow(2, retryAttempt), MAX_BACKOFF_MS);
+}
+
+function isTransientNetworkError(error: AxiosError): boolean {
+  return (
+    typeof error.code === "string" &&
+    TRANSIENT_NETWORK_ERROR_CODES.has(error.code)
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function describeRemovedV2Param(
+  param: (typeof REMOVED_V2_LIST_PARAMS)[number],
+  resource: "conversations" | "customers"
+): string {
+  switch (param) {
+    case "query":
+      return `"query" (use search("${resource}", query, params) instead)`;
+    case "mailbox":
+      return resource === "conversations"
+        ? `"mailbox" (use "inboxId" instead)`
+        : `"mailbox" (mailbox filtering is no longer supported on List Customers v3)`;
+    case "assigned_to":
+      return `"assigned_to" (use "assignedId" instead)`;
+    case "folder":
+      return `"folder" (filter by "viewId", "status", or "inboxId" instead)`;
+    case "page":
+      return `"page" (use cursor pagination via "cursor", listPage(), fetchNextPage(), or listAll() instead)`;
+  }
+}
+
+class HelpScoutClient {
   apiCredentials: HelpScoutClient.ApiCredentials;
   apiTokens: HelpScoutClient.ApiAuthTokens | undefined;
   options: HelpScoutClient.ClientOptions;
   httpClient: AxiosInstance;
+  #authPromise: Promise<HelpScoutClient.ApiAuthTokens> | undefined;
 
   constructor(
     credentials: HelpScoutClient.ApiCredentials,
@@ -16,45 +240,149 @@ export default class HelpScoutClient {
   ) {
     this.apiCredentials = credentials;
 
-    this.options = Object.assign(
-      {
-        baseUrl: BASE_URL,
-        rateLimit: RATE_LIMIT,
-      },
-      options
+    const baseUrl = normalizeBaseUrl(options?.baseUrl ?? BASE_URL_V2);
+    const baseUrlV3 = normalizeBaseUrl(
+      options?.baseUrlV3 ?? deriveV3BaseUrl(baseUrl)
     );
+
+    this.options = {
+      baseUrl,
+      baseUrlV3,
+      rateLimit: options?.rateLimit ?? RATE_LIMIT,
+      timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS,
+      maxRetries: options?.maxRetries ?? DEFAULT_MAX_RETRIES,
+      includeErrorDetails: options?.includeErrorDetails ?? false,
+    };
 
     this.httpClient = axios.create({
       baseURL: this.options.baseUrl,
+      timeout: this.options.timeout,
       headers: {
         "Content-Type": "application/json",
       },
     });
 
     this.httpClient.interceptors.request.use(async (config) => {
-      this.apiTokens !== undefined &&
-        (config.headers.Authorization = `Bearer ${this.apiTokens.accessToken}`);
+      if (this.apiTokens !== undefined) {
+        config.headers.Authorization = `Bearer ${this.apiTokens.accessToken}`;
+        (config as RetryableRequestConfig)._authToken =
+          this.apiTokens.accessToken;
+      }
       return config;
     });
 
     this.httpClient.interceptors.response.use(
       (response) => response,
       async (error) => {
+        if (error instanceof HelpScoutApiError) {
+          return await Promise.reject(error);
+        }
+
         if (!axios.isAxiosError(error)) {
           return await Promise.reject(error);
         }
 
-        if (error.config && error.response?.status === 401) {
-          this.apiTokens = undefined;
-          await this.authenticate();
-          return await axios.request(error.config);
+        if (!error.config) {
+          return await Promise.reject(
+            error.response !== undefined
+              ? HelpScoutApiError.fromAxiosError(error, {
+                  includeErrorDetails: this.options.includeErrorDetails,
+                })
+              : error
+          );
         }
 
-        if (error.config && error.response?.status === 429) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, this.options.rateLimit)
+        const requestConfig = error.config as RetryableRequestConfig;
+        const status = error.response?.status;
+        const method = (requestConfig.method ?? "GET").toUpperCase();
+
+        // Follow same-origin 301 Moved Permanently redirects (e.g. merged
+        // conversations) when surfaced by an adapter or transport.
+        if (status === 301 && (method === "GET" || method === "HEAD")) {
+          const location = getHeaderCaseInsensitive(
+            error.response?.headers,
+            "location"
           );
-          return await this.httpClient(error.config);
+          const redirects = requestConfig._redirectCount ?? 0;
+          if (
+            typeof location === "string" &&
+            location.trim() !== "" &&
+            redirects < MAX_REDIRECTS
+          ) {
+            let nextUrl: string | undefined;
+            try {
+              const currentUrl = resolveUrl(
+                requestConfig.url ?? "",
+                requestConfig.baseURL ?? this.options.baseUrl
+              );
+              const candidateUrl = resolveUrl(location.trim(), currentUrl);
+              if (
+                new URL(candidateUrl).origin === new URL(currentUrl).origin
+              ) {
+                nextUrl = candidateUrl;
+              }
+            } catch {
+              nextUrl = undefined;
+            }
+            if (nextUrl !== undefined) {
+              requestConfig._redirectCount = redirects + 1;
+              requestConfig.url = nextUrl;
+              requestConfig.params = undefined;
+              return await this.httpClient.request(requestConfig);
+            }
+          }
+        }
+
+        if (status === 401 && !requestConfig._authRetried) {
+          requestConfig._authRetried = true;
+          await this.#refreshTokenAfterUnauthorized(requestConfig._authToken);
+          return await this.httpClient.request(requestConfig);
+        }
+
+        if (status === 429) {
+          const retries = requestConfig._retryCount ?? 0;
+          if (retries < this.options.maxRetries) {
+            requestConfig._retryCount = retries + 1;
+            const fallbackMs = computeBackoffMs(
+              this.options.rateLimit,
+              retries
+            );
+            const retryAfterMs = parseRetryAfterMs(
+              error.response?.headers,
+              fallbackMs
+            );
+            await sleep(retryAfterMs);
+            return await this.httpClient.request(requestConfig);
+          }
+        }
+
+        const isServerError =
+          status !== undefined && status >= 500 && status <= 599;
+        const isTransientNetwork =
+          error.response === undefined && isTransientNetworkError(error);
+
+        if (
+          (isServerError || isTransientNetwork) &&
+          IDEMPOTENT_HTTP_METHODS.has(method)
+        ) {
+          const retries = requestConfig._retryCount ?? 0;
+          if (retries < this.options.maxRetries) {
+            requestConfig._retryCount = retries + 1;
+            const backoffMs = computeBackoffMs(this.options.rateLimit, retries);
+            const delayMs = isServerError
+              ? parseRetryAfterMs(error.response?.headers, backoffMs)
+              : backoffMs;
+            await sleep(delayMs);
+            return await this.httpClient.request(requestConfig);
+          }
+        }
+
+        if (error.response !== undefined) {
+          return await Promise.reject(
+            HelpScoutApiError.fromAxiosError(error, {
+              includeErrorDetails: this.options.includeErrorDetails,
+            })
+          );
         }
 
         return await Promise.reject(error);
@@ -62,52 +390,451 @@ export default class HelpScoutClient {
     );
   }
 
-  async authenticate(): Promise<void> {
+  #isTokenValid(): boolean {
+    return (
+      this.apiTokens !== undefined && this.apiTokens.expiresAt > Date.now()
+    );
+  }
+
+  #startTokenFetch(): Promise<HelpScoutClient.ApiAuthTokens> {
+    if (this.#authPromise === undefined) {
+      const promise = this.#fetchAccessToken();
+      this.#authPromise = promise;
+      promise.then(
+        () => {
+          if (this.#authPromise === promise) {
+            this.#authPromise = undefined;
+          }
+        },
+        () => {
+          if (this.#authPromise === promise) {
+            this.#authPromise = undefined;
+          }
+        }
+      );
+    }
+    return this.#authPromise;
+  }
+
+  async #refreshTokenAfterUnauthorized(failedToken?: string): Promise<void> {
+    if (this.#authPromise !== undefined) {
+      await this.#authPromise;
+      return;
+    }
+
     if (
-      this.apiTokens === undefined ||
-      this.apiTokens.expiresAt <= Date.now()
+      this.apiTokens !== undefined &&
+      this.apiTokens.expiresAt > Date.now() &&
+      (failedToken === undefined || this.apiTokens.accessToken !== failedToken)
     ) {
-      await this.#fetchAccessToken();
+      return;
+    }
+
+    this.apiTokens = undefined;
+    await this.#startTokenFetch();
+  }
+
+  async authenticate(): Promise<void> {
+    if (this.#authPromise !== undefined) {
+      await this.#authPromise;
+      return;
+    }
+
+    if (!this.#isTokenValid()) {
+      await this.#startTokenFetch();
     }
   }
 
   async #fetchAccessToken(): Promise<HelpScoutClient.ApiAuthTokens> {
-    if (
-      this.apiCredentials.clientId === "" ||
-      this.apiCredentials.clientSecret === ""
-    ) {
+    if (!this.apiCredentials.clientId || !this.apiCredentials.clientSecret) {
       throw new Error(
         "Client ID and Client Secret are required to authenticate with HelpScout API"
       );
     }
 
-    const response = await axios({
-      url: BASE_URL + "oauth2/token",
-      method: "POST",
-      params: {
-        grant_type: "client_credentials",
-        client_id: this.apiCredentials.clientId,
-        client_secret: this.apiCredentials.clientSecret,
-      },
-    });
+    let response;
+    try {
+      response = await axios({
+        url: this.options.baseUrl + "oauth2/token",
+        method: "POST",
+        timeout: this.options.timeout,
+        // Sent as a form body so the credentials stay out of the URL.
+        data: new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: this.apiCredentials.clientId,
+          client_secret: this.apiCredentials.clientSecret,
+        }),
+      });
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response !== undefined) {
+        throw HelpScoutApiError.fromAxiosError(error, {
+          includeErrorDetails: this.options.includeErrorDetails,
+        });
+      }
+      throw error;
+    }
+
+    const tokenData = response.data;
+    const rawExpiresIn = tokenData?.expires_in;
+    const expiresIn = Number(rawExpiresIn);
+    if (
+      typeof tokenData?.access_token !== "string" ||
+      tokenData.access_token === "" ||
+      typeof rawExpiresIn === "boolean" ||
+      !Number.isFinite(expiresIn) ||
+      expiresIn <= 0
+    ) {
+      throw new Error(
+        "HelpScout API returned an invalid response from the OAuth2 token endpoint"
+      );
+    }
 
     this.apiTokens = {
-      accessToken: response.data.access_token,
-      refreshToken: response.data.refresh_token,
-      expiresAt: response.data.expires_in * 1000 + Date.now(),
+      accessToken: tokenData.access_token,
+      refreshToken: tokenData.refresh_token,
+      expiresAt: Date.now() + expiresIn * 1000 - TOKEN_EXPIRY_BUFFER_MS,
     };
 
     return this.apiTokens;
   }
 
+  #buildParentSegment(
+    parentResource?: string,
+    parentResourceId?: string | number
+  ): string {
+    const normalizedParent =
+      parentResource !== undefined ? normalizeSegment(parentResource) : "";
+    if (
+      normalizedParent !== "" &&
+      parentResourceId !== undefined &&
+      parentResourceId !== ""
+    ) {
+      return `${normalizedParent}/${parentResourceId}/`;
+    }
+    return "";
+  }
+
+  #normalizeQueryParams(
+    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null
+  ): Record<string, any> | URLSearchParams | undefined {
+    if (
+      queryParams === undefined ||
+      queryParams === null ||
+      queryParams === ""
+    ) {
+      return undefined;
+    }
+
+    if (typeof queryParams === "string") {
+      const trimmed = queryParams.startsWith("?")
+        ? queryParams.slice(1)
+        : queryParams;
+      return trimmed === "" ? undefined : new URLSearchParams(trimmed);
+    }
+
+    if (queryParams instanceof URLSearchParams) {
+      return queryParams;
+    }
+
+    const cleaned: Record<string, any> = {};
+    const keys = Object.keys(queryParams);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const value = queryParams[key];
+      if (value === undefined || value === null) {
+        continue;
+      }
+      if (Array.isArray(value)) {
+        if (value.length > 0) {
+          cleaned[key] = value.join(",");
+        }
+      } else {
+        cleaned[key] = value;
+      }
+    }
+
+    return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+  }
+
+  #validateListParams(
+    endpoint: ResolvedListEndpoint,
+    params: Record<string, any> | URLSearchParams | undefined
+  ): void {
+    if (params === undefined) {
+      return;
+    }
+
+    if (endpoint.v3ListResource !== undefined) {
+      const offending: string[] = [];
+      for (let i = 0; i < REMOVED_V2_LIST_PARAMS.length; i++) {
+        const param = REMOVED_V2_LIST_PARAMS[i];
+        const hasParam =
+          params instanceof URLSearchParams
+            ? params.has(param)
+            : Object.prototype.hasOwnProperty.call(params, param);
+        if (hasParam) {
+          offending.push(
+            describeRemovedV2Param(param, endpoint.v3ListResource)
+          );
+        }
+      }
+
+      if (offending.length > 0) {
+        throw new Error(
+          `Removed v2 query parameter(s) are not supported on GET /v3/${endpoint.v3ListResource}: ${offending.join("; ")}`
+        );
+      }
+    }
+
+    if (endpoint.isV3Search) {
+      const queryValue =
+        params instanceof URLSearchParams ? params.get("query") : params.query;
+      if (
+        typeof queryValue === "string" &&
+        queryValue.length > MAX_SEARCH_QUERY_LENGTH
+      ) {
+        throw new Error(
+          `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${queryValue.length} characters)`
+        );
+      }
+    }
+  }
+
+  #resolveListEndpoint(
+    resource: string,
+    parentResource?: string,
+    parentResourceId?: string | number
+  ): ResolvedListEndpoint {
+    const normalizedResource = normalizeSegment(resource);
+    const normalizedParent =
+      parentResource !== undefined ? normalizeSegment(parentResource) : "";
+    const hasParent =
+      normalizedParent !== "" &&
+      parentResourceId !== undefined &&
+      parentResourceId !== "";
+
+    if (!hasParent) {
+      if (V3_LIST_RESOURCES.has(normalizedResource)) {
+        const isV3Search = normalizedResource.endsWith("/search");
+        const embeddedKey = isV3Search
+          ? normalizedResource.slice(0, -"/search".length)
+          : normalizedResource;
+        return {
+          url: this.options.baseUrlV3 + normalizedResource,
+          embeddedKey,
+          v3ListResource:
+            normalizedResource === "conversations" ||
+            normalizedResource === "customers"
+              ? normalizedResource
+              : undefined,
+          isV3Search,
+        };
+      }
+
+      if (/^conversations\/[^/]+\/threads$/.test(normalizedResource)) {
+        return {
+          url: this.options.baseUrlV3 + normalizedResource,
+          embeddedKey: "threads",
+        };
+      }
+
+      return {
+        url: this.options.baseUrl + normalizedResource,
+        embeddedKey: getLastSegment(normalizedResource),
+      };
+    }
+
+    if (
+      normalizedParent === "conversations" &&
+      normalizedResource === "threads"
+    ) {
+      return {
+        url: `${this.options.baseUrlV3}conversations/${parentResourceId}/threads`,
+        embeddedKey: "threads",
+      };
+    }
+
+    return {
+      url: `${this.options.baseUrl}${normalizedParent}/${parentResourceId}/${normalizedResource}`,
+      embeddedKey: getLastSegment(normalizedResource),
+    };
+  }
+
+  #resolveGetEndpoint(
+    resource: string,
+    resourceId: string | number,
+    subResource?: string,
+    subResourceId?: string | number
+  ): ResolvedGetEndpoint {
+    const normalizedResource = normalizeSegment(resource);
+    const normalizedSubResource =
+      subResource !== undefined ? normalizeSegment(subResource) : "";
+    const hasSubResource = normalizedSubResource !== "";
+    const hasSubResourceId =
+      subResourceId !== undefined && subResourceId !== "";
+
+    const isV3GetConversation =
+      normalizedResource === "conversations" && !hasSubResource;
+    const isV3ListThreads =
+      normalizedResource === "conversations" &&
+      normalizedSubResource === "threads" &&
+      !hasSubResourceId;
+
+    const baseUrl =
+      isV3GetConversation || isV3ListThreads
+        ? this.options.baseUrlV3
+        : this.options.baseUrl;
+
+    const subResourcePath = hasSubResource
+      ? hasSubResourceId
+        ? `/${normalizedSubResource}/${subResourceId}`
+        : `/${normalizedSubResource}`
+      : "";
+
+    return {
+      url: `${baseUrl}${normalizedResource}/${resourceId}${subResourcePath}`,
+      normalizedSubResource,
+      hasSubResource,
+      hasSubResourceId,
+    };
+  }
+
+  async #fetchPage<T = any>(
+    url: string,
+    embeddedKey: string,
+    params?: Record<string, any> | URLSearchParams
+  ): Promise<HelpScoutClient.PaginatedResponse<T>> {
+    const response = await this.sendApiRequest("GET", url, undefined, params);
+    const data = response.data ?? {};
+    const rawItems = data._embedded?.[embeddedKey];
+    const items: T[] = Array.isArray(rawItems) ? rawItems : [];
+    const links: HelpScoutClient.HalLinks = data._links ?? {};
+    const nextHref = links.next?.href;
+    const nextUrl = nextHref ? resolveUrl(nextHref, url) : undefined;
+    const nextCursor = extractCursorFromUrl(nextUrl, url);
+
+    const result: HelpScoutClient.PaginatedResponse<T> = {
+      items,
+      nextCursor,
+      nextUrl,
+      hasMore: nextUrl !== undefined,
+      links,
+    };
+
+    if (data.page !== undefined) {
+      result.page = data.page;
+    }
+
+    Object.defineProperty(result, EMBEDDED_KEY_SYMBOL, {
+      value: embeddedKey,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    });
+
+    return result;
+  }
+
+  async #fetchAllPages<T = any>(
+    initialUrl: string,
+    embeddedKey: string,
+    params?: Record<string, any> | URLSearchParams,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]> {
+    const maxPages = options?.maxPages;
+    const delayMs = options?.delayMs ?? 0;
+
+    if (maxPages !== undefined && maxPages <= 0) {
+      return [];
+    }
+
+    const allItems: T[] = [];
+    const visitedUrls = new Set<string>();
+
+    let currentPage = await this.#fetchPage<T>(initialUrl, embeddedKey, params);
+    allItems.push(...currentPage.items);
+
+    if (currentPage.links.self?.href) {
+      visitedUrls.add(resolveUrl(currentPage.links.self.href, initialUrl));
+    }
+
+    let pagesFetched = 1;
+
+    while (
+      currentPage.hasMore &&
+      currentPage.nextUrl !== undefined &&
+      (maxPages === undefined || pagesFetched < maxPages)
+    ) {
+      const nextUrl = currentPage.nextUrl;
+      if (visitedUrls.has(nextUrl)) {
+        break;
+      }
+      visitedUrls.add(nextUrl);
+
+      if (delayMs > 0) {
+        await sleep(delayMs);
+      }
+
+      // Follow _links.next directly without re-passing queryParams, as it already
+      // contains the cursor/page token and original filters/sort parameters.
+      currentPage = await this.#fetchPage<T>(nextUrl, embeddedKey);
+      allItems.push(...currentPage.items);
+      pagesFetched++;
+    }
+
+    return allItems;
+  }
+
+  #validateSearchInput(
+    resource: HelpScoutClient.SearchResource,
+    query: string
+  ): void {
+    if (!SEARCH_RESOURCES.has(resource)) {
+      throw new Error(
+        `Search is only supported for "conversations" and "customers" resources (received "${resource}")`
+      );
+    }
+    if (typeof query !== "string" || query.trim() === "") {
+      throw new Error("A non-empty query string is required for search");
+    }
+    if (query.length > MAX_SEARCH_QUERY_LENGTH) {
+      throw new Error(
+        `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${query.length} characters)`
+      );
+    }
+  }
+
   async sendApiRequest(
     method: HelpScoutClient.HttpMethod,
     url: string,
-    data: any = undefined
+    data: any = undefined,
+    params?: Record<string, any> | URLSearchParams,
+    requestOptions?: HelpScoutClient.ApiRequestOptions
   ): Promise<any> {
     await this.authenticate();
 
-    const res = await this.httpClient({ url, method, data });
+    let targetUrl = url;
+    const isAbsolute = /^https?:\/\//i.test(url);
+    if (!isAbsolute && (requestOptions?.baseUrl || requestOptions?.version)) {
+      const resolvedBaseUrl = requestOptions.baseUrl
+        ? normalizeBaseUrl(requestOptions.baseUrl)
+        : requestOptions.version === "v3"
+          ? this.options.baseUrlV3
+          : this.options.baseUrl;
+      targetUrl = resolvedBaseUrl + url.replace(/^\/+/, "");
+    }
+
+    const requestConfig: Record<string, any> = {
+      url: targetUrl,
+      method,
+      data,
+      params,
+    };
+    if (requestOptions?.timeout !== undefined) {
+      requestConfig.timeout = requestOptions.timeout;
+    }
+
+    const res = await this.httpClient(requestConfig);
 
     return res;
   }
@@ -118,64 +845,276 @@ export default class HelpScoutClient {
     parentResource?: string,
     parentResourceId?: string | number
   ): Promise<any> {
-    const parentSegment =
-      parentResource !== undefined && parentResourceId !== undefined
-        ? `${parentResource}/${parentResourceId}/`
-        : "";
+    const parentSegment = this.#buildParentSegment(
+      parentResource,
+      parentResourceId
+    );
+    const normalizedResource = normalizeSegment(resource);
 
     const resourceRes = await this.sendApiRequest(
       "POST",
-      BASE_URL + parentSegment + resource,
+      this.options.baseUrl + parentSegment + normalizedResource,
       data
     );
 
     return resourceRes.headers["resource-id"];
   }
 
-  async list(
+  async listPage<T = any>(
     resource: string,
-    queryParams?: any | undefined,
+    queryParams:
+      | HelpScoutClient.QueryParams
+      | string
+      | URLSearchParams
+      | null
+      | undefined,
+    parentResource: string,
+    parentResourceId: string | number
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async listPage<T = any, R extends string = string>(
+    resource: R,
+    queryParams?:
+      | HelpScoutClient.ListParamsForResource<R>
+      | string
+      | URLSearchParams
+      | null,
+    parentResource?: undefined,
+    parentResourceId?: undefined
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async listPage<T = any>(
+    resource: string,
+    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
     parentResource?: string,
     parentResourceId?: string | number
-  ): Promise<any[]> {
-    const parentUrl =
-      parentResource !== undefined && parentResourceId !== undefined
-        ? `${parentResource}/${parentResourceId}/`
-        : "";
-
-    const response = await this.httpClient({
-      method: "GET",
-      url: BASE_URL + parentUrl + resource,
-      params: queryParams,
-    });
-
-    return response.data._embedded[resource];
+  ): Promise<HelpScoutClient.PaginatedResponse<T>> {
+    const endpoint = this.#resolveListEndpoint(
+      resource,
+      parentResource,
+      parentResourceId
+    );
+    const params = this.#normalizeQueryParams(queryParams);
+    this.#validateListParams(endpoint, params);
+    return await this.#fetchPage<T>(endpoint.url, endpoint.embeddedKey, params);
   }
 
-  async get(
+  async list<T = any>(
+    resource: string,
+    queryParams:
+      | HelpScoutClient.QueryParams
+      | string
+      | URLSearchParams
+      | null
+      | undefined,
+    parentResource: string,
+    parentResourceId: string | number
+  ): Promise<T[]>;
+  async list<T = any, R extends string = string>(
+    resource: R,
+    queryParams?:
+      | HelpScoutClient.ListParamsForResource<R>
+      | string
+      | URLSearchParams
+      | null,
+    parentResource?: undefined,
+    parentResourceId?: undefined
+  ): Promise<T[]>;
+  async list<T = any>(
+    resource: string,
+    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
+    parentResource?: string,
+    parentResourceId?: string | number
+  ): Promise<T[]> {
+    const page =
+      parentResource !== undefined && parentResourceId !== undefined
+        ? await this.listPage<T>(
+            resource,
+            queryParams,
+            parentResource,
+            parentResourceId
+          )
+        : await this.listPage<T>(resource, queryParams);
+    return page.items;
+  }
+
+  async listAll<T = any>(
+    resource: string,
+    queryParams:
+      | HelpScoutClient.QueryParams
+      | string
+      | URLSearchParams
+      | null
+      | undefined,
+    parentResource: string,
+    parentResourceId: string | number,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
+  async listAll<T = any, R extends string = string>(
+    resource: R,
+    queryParams?:
+      | HelpScoutClient.ListParamsForResource<R>
+      | string
+      | URLSearchParams
+      | null,
+    parentResource?: undefined,
+    parentResourceId?: undefined,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
+  async listAll<T = any>(
+    resource: string,
+    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
+    parentResource?: string,
+    parentResourceId?: string | number,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]> {
+    const endpoint = this.#resolveListEndpoint(
+      resource,
+      parentResource,
+      parentResourceId
+    );
+    const params = this.#normalizeQueryParams(queryParams);
+    this.#validateListParams(endpoint, params);
+    return await this.#fetchAllPages<T>(
+      endpoint.url,
+      endpoint.embeddedKey,
+      params,
+      options
+    );
+  }
+
+  async fetchNextPage<T = any>(
+    prevPage: HelpScoutClient.PaginatedResponse<T>,
+    embeddedKey?: string
+  ): Promise<HelpScoutClient.PaginatedResponse<T> | null> {
+    if (!prevPage || !prevPage.hasMore || !prevPage.nextUrl) {
+      return null;
+    }
+
+    const nextUrl = resolveUrl(prevPage.nextUrl, this.options.baseUrl);
+    const resolvedEmbeddedKey =
+      embeddedKey ??
+      (prevPage as any)[EMBEDDED_KEY_SYMBOL] ??
+      inferEmbeddedKeyFromUrl(nextUrl, this.options.baseUrl);
+
+    return await this.#fetchPage<T>(nextUrl, resolvedEmbeddedKey);
+  }
+
+  async searchPage<T = any>(
+    resource: "conversations",
+    query: string,
+    queryParams?: HelpScoutClient.SearchConversationsParams
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async searchPage<T = any>(
+    resource: "customers",
+    query: string,
+    queryParams?: HelpScoutClient.SearchCustomersParams
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async searchPage<T = any>(
+    resource: HelpScoutClient.SearchResource,
+    query: string,
+    queryParams?: HelpScoutClient.SearchQueryParams
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async searchPage<T = any>(
+    resource: HelpScoutClient.SearchResource,
+    query: string,
+    queryParams?: HelpScoutClient.SearchQueryParams
+  ): Promise<HelpScoutClient.PaginatedResponse<T>> {
+    this.#validateSearchInput(resource, query);
+    const url = `${this.options.baseUrlV3}${resource}/search`;
+    const mergedParams = this.#normalizeQueryParams(
+      Object.assign({}, queryParams, { query })
+    );
+    return await this.#fetchPage<T>(url, resource, mergedParams);
+  }
+
+  async search<T = any>(
+    resource: "conversations",
+    query: string,
+    queryParams?: HelpScoutClient.SearchConversationsParams
+  ): Promise<T[]>;
+  async search<T = any>(
+    resource: "customers",
+    query: string,
+    queryParams?: HelpScoutClient.SearchCustomersParams
+  ): Promise<T[]>;
+  async search<T = any>(
+    resource: HelpScoutClient.SearchResource,
+    query: string,
+    queryParams?: HelpScoutClient.SearchQueryParams
+  ): Promise<T[]>;
+  async search<T = any>(
+    resource: HelpScoutClient.SearchResource,
+    query: string,
+    queryParams?: HelpScoutClient.SearchQueryParams
+  ): Promise<T[]> {
+    const page = await this.searchPage<T>(resource, query, queryParams);
+    return page.items;
+  }
+
+  async searchAll<T = any>(
+    resource: "conversations",
+    query: string,
+    queryParams?: HelpScoutClient.SearchConversationsParams,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
+  async searchAll<T = any>(
+    resource: "customers",
+    query: string,
+    queryParams?: HelpScoutClient.SearchCustomersParams,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
+  async searchAll<T = any>(
+    resource: HelpScoutClient.SearchResource,
+    query: string,
+    queryParams?: HelpScoutClient.SearchQueryParams,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
+  async searchAll<T = any>(
+    resource: HelpScoutClient.SearchResource,
+    query: string,
+    queryParams?: HelpScoutClient.SearchQueryParams,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]> {
+    this.#validateSearchInput(resource, query);
+    const url = `${this.options.baseUrlV3}${resource}/search`;
+    const mergedParams = this.#normalizeQueryParams(
+      Object.assign({}, queryParams, { query })
+    );
+    return await this.#fetchAllPages<T>(url, resource, mergedParams, options);
+  }
+
+  async get<T = any>(
     resource: string,
     resourceId: string | number,
-    embed?: string[],
+    embed?: string[] | string,
     subResource?: string,
     subResourceId?: string | number
-  ): Promise<any> {
-    const embedQueryStr = embed ? "?embed=" + embed.join("&embed=") : "";
+  ): Promise<T> {
+    const { url, normalizedSubResource, hasSubResource, hasSubResourceId } =
+      this.#resolveGetEndpoint(resource, resourceId, subResource, subResourceId);
 
-    const subResourceUrl =
-      subResource !== undefined && subResourceId !== undefined
-        ? `/${subResource}/${subResourceId}/`
+    const embedList = Array.isArray(embed)
+      ? embed.filter((e) => typeof e === "string" && e.trim() !== "")
+      : typeof embed === "string" && embed.trim() !== ""
+        ? [embed.trim()]
+        : [];
+
+    const embedQueryStr =
+      embedList.length > 0
+        ? "?embed=" +
+          embedList.map((e) => encodeURIComponent(e)).join("&embed=")
         : "";
 
     const resourceRes = await this.sendApiRequest(
       "GET",
-      `${BASE_URL}${resource}/${resourceId}${subResourceUrl}${embedQueryStr}`
+      `${url}${embedQueryStr}`
     );
 
     if (
-      subResource !== undefined &&
-      resourceRes.data?._embedded?.[subResource]
+      hasSubResource &&
+      !hasSubResourceId &&
+      resourceRes.data?._embedded?.[normalizedSubResource] !== undefined
     ) {
-      return resourceRes.data._embedded[subResource];
+      return resourceRes.data._embedded[normalizedSubResource];
     }
 
     return resourceRes.data;
@@ -188,14 +1127,17 @@ export default class HelpScoutClient {
     parentResource?: string,
     parentResourceId?: string | number
   ): Promise<void> {
-    const parentUrl =
-      parentResource !== undefined && parentResourceId !== undefined
-        ? `${parentResource}/${parentResourceId}/`
-        : "";
+    const parentSegment = this.#buildParentSegment(
+      parentResource,
+      parentResourceId
+    );
+    const normalizedResource = normalizeSegment(resource);
+    const idSegment =
+      resourceId !== undefined && resourceId !== "" ? `/${resourceId}` : "";
 
     await this.sendApiRequest(
       "PUT",
-      `${BASE_URL}${parentUrl}${resource}/${resourceId || ""}`,
+      `${this.options.baseUrl}${parentSegment}${normalizedResource}${idSegment}`,
       data
     );
   }
@@ -207,31 +1149,216 @@ export default class HelpScoutClient {
     parentResource?: string,
     parentResourceId?: string | number
   ): Promise<void> {
-    const parentUrl =
-      parentResource && parentResourceId
-        ? `${parentResource}/${parentResourceId}/`
-        : "";
+    const parentSegment = this.#buildParentSegment(
+      parentResource,
+      parentResourceId
+    );
+    const normalizedResource = normalizeSegment(resource);
 
     await this.sendApiRequest(
       "PATCH",
-      BASE_URL + parentUrl + resource + "/" + resourceId,
+      `${this.options.baseUrl}${parentSegment}${normalizedResource}/${resourceId}`,
       data
     );
   }
 
-  async delete(resource: string, resourceId: string | number): Promise<void> {
-    await this.sendApiRequest("DELETE", BASE_URL + resource + "/" + resourceId);
+  async delete(
+    resource: string,
+    resourceId: string | number,
+    parentResource?: string,
+    parentResourceId?: string | number
+  ): Promise<void> {
+    const parentSegment = this.#buildParentSegment(
+      parentResource,
+      parentResourceId
+    );
+    const normalizedResource = normalizeSegment(resource);
+
+    await this.sendApiRequest(
+      "DELETE",
+      `${this.options.baseUrl}${parentSegment}${normalizedResource}/${resourceId}`
+    );
+  }
+
+  async getAttachmentData(
+    conversationId: string | number,
+    attachmentId: string | number
+  ): Promise<string> {
+    if (
+      conversationId === undefined ||
+      conversationId === null ||
+      String(conversationId).trim() === ""
+    ) {
+      throw new Error("A valid conversationId is required");
+    }
+    if (
+      attachmentId === undefined ||
+      attachmentId === null ||
+      String(attachmentId).trim() === ""
+    ) {
+      throw new Error("A valid attachmentId is required");
+    }
+
+    const res = await this.sendApiRequest(
+      "GET",
+      `${this.options.baseUrl}conversations/${conversationId}/attachments/${attachmentId}/data`
+    );
+
+    if (typeof res.data?.data !== "string") {
+      throw new Error(
+        "HelpScout API returned an invalid attachment data response"
+      );
+    }
+
+    return res.data.data;
   }
 
   async addNoteToConversation(
     conversationId: string | number,
-    text: string
+    text: string,
+    options?: HelpScoutClient.AddNoteOptions
   ): Promise<any> {
+    const payload: Record<string, any> = { text };
+    if (options) {
+      const keys = Object.keys(options);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (key !== "text" && options[key] !== undefined) {
+          payload[key] = options[key];
+        }
+      }
+    }
+
     return await this.create(
       "notes",
-      { text },
+      payload,
       "conversations",
       conversationId
     );
   }
+
+  async addReplyToConversation(
+    conversationId: string | number,
+    payload: HelpScoutClient.ReplyPayload
+  ): Promise<any> {
+    return await this.create(
+      "reply",
+      payload,
+      "conversations",
+      conversationId
+    );
+  }
+
+  async getConversationByNumber<T = any>(
+    number: number | string,
+    queryParams?: Omit<HelpScoutClient.ListConversationsParams, "number">
+  ): Promise<T | null> {
+    const trimmed = typeof number === "string" ? number.trim() : number;
+    const targetNumber = Number(trimmed);
+    if (
+      trimmed === "" ||
+      !Number.isInteger(targetNumber) ||
+      targetNumber <= 0
+    ) {
+      throw new Error(`Invalid conversation number: "${number}"`);
+    }
+
+    const params: HelpScoutClient.ListConversationsParams = Object.assign(
+      { status: "all" as const },
+      queryParams,
+      { number: targetNumber }
+    );
+
+    const conversations = await this.list<T, "conversations">(
+      "conversations",
+      params
+    );
+    for (let i = 0; i < conversations.length; i++) {
+      const conversation: any = conversations[i];
+      if (Number(conversation?.number) === targetNumber) {
+        return conversation;
+      }
+    }
+
+    return null;
+  }
 }
+
+namespace HelpScoutClient {
+  export type HttpMethod = Types.HttpMethod;
+  export type ApiVersion = Types.ApiVersion;
+  export type ApiCredentials = Types.ApiCredentials;
+  export type ClientOptions = Types.ClientOptions;
+  export type OptionsParams = Types.OptionsParams;
+  export type ApiRequestOptions = Types.ApiRequestOptions;
+  export type ApiAuthTokenResponse = Types.ApiAuthTokenResponse;
+  export type ApiAuthTokens = Types.ApiAuthTokens;
+  export type AccessToken = Types.AccessToken;
+  export type SuccessCallback<T> = Types.SuccessCallback<T>;
+  export type SearchResource = Types.SearchResource;
+  export type ConversationStatus = Types.ConversationStatus;
+  export type ThreadStatus = Types.ThreadStatus;
+  export type ConversationSortField = Types.ConversationSortField;
+  export type SortOrder = Types.SortOrder;
+  export type ListConversationsParams = Types.ListConversationsParams;
+  export type SearchConversationsParams = Types.SearchConversationsParams;
+  export type ListCustomersParams = Types.ListCustomersParams;
+  export type SearchCustomersParams = Types.SearchCustomersParams;
+  export type ListThreadsParams = Types.ListThreadsParams;
+  export type SearchQueryParams = Types.SearchQueryParams;
+  export type QueryParams = Types.QueryParams;
+  export type ListParamsForResource<R extends string> =
+    Types.ListParamsForResource<R>;
+  export type HalLink = Types.HalLink;
+  export type HalLinks = Types.HalLinks;
+  export type PageMetadata = Types.PageMetadata;
+  export type PaginatedResponse<T = any> = Types.PaginatedResponse<T>;
+  export type PaginationOptions = Types.PaginationOptions;
+  export type ThreadAttachment = Types.ThreadAttachment;
+  export type AddNoteOptions = Types.AddNoteOptions;
+  export type ReplyCustomer = Types.ReplyCustomer;
+  export type ReplyPayload = Types.ReplyPayload;
+  export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
+  export type HelpScoutApiErrorResponse = Types.HelpScoutApiErrorResponse;
+}
+
+export { HelpScoutApiError };
+
+export type {
+  HttpMethod,
+  ApiVersion,
+  ApiCredentials,
+  ClientOptions,
+  OptionsParams,
+  ApiRequestOptions,
+  ApiAuthTokenResponse,
+  ApiAuthTokens,
+  AccessToken,
+  SuccessCallback,
+  SearchResource,
+  ConversationStatus,
+  ThreadStatus,
+  ConversationSortField,
+  SortOrder,
+  ListConversationsParams,
+  SearchConversationsParams,
+  ListCustomersParams,
+  SearchCustomersParams,
+  ListThreadsParams,
+  SearchQueryParams,
+  QueryParams,
+  ListParamsForResource,
+  HalLink,
+  HalLinks,
+  PageMetadata,
+  PaginatedResponse,
+  PaginationOptions,
+  ThreadAttachment,
+  AddNoteOptions,
+  ReplyCustomer,
+  ReplyPayload,
+  HelpScoutApiErrorDetail,
+  HelpScoutApiErrorResponse,
+} from "./types";
+
+export default HelpScoutClient;
