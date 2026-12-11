@@ -35,6 +35,7 @@ App Id and Secret provided to authenticate your API Calls.
 
 ```js
 const HelpScoutClient = require("node-helpscout").default;
+const { HelpScoutApiError } = require("node-helpscout");
 
 const client = new HelpScoutClient({
   clientId: process.env.HELPSCOUT_CLIENT_ID,
@@ -46,6 +47,7 @@ Or with TypeScript / ES modules:
 
 ```ts
 import HelpScoutClient, {
+  HelpScoutApiError,
   type PaginatedResponse,
   type ListConversationsParams,
 } from "node-helpscout";
@@ -58,7 +60,7 @@ const client = new HelpScoutClient({
 
 ### Client Options
 
-An optional second argument lets you customize base URLs and rate-limit retry delay:
+An optional second argument lets you customize base URLs, rate-limit / backoff delay, request timeout, and retry count:
 
 ```ts
 const client = new HelpScoutClient(
@@ -66,9 +68,33 @@ const client = new HelpScoutClient(
   {
     baseUrl: "https://api.helpscout.net/v2/", // defaults to v2
     baseUrlV3: "https://api.helpscout.net/v3/", // derived automatically if baseUrl ends with /v2/
-    rateLimit: 200, // fallback ms delay on 429 when Retry-After header is absent
+    rateLimit: 200, // base ms delay for exponential backoff & fallback when Retry-After is absent
+    timeout: 30000, // request timeout in ms (applied to API and OAuth2 token requests)
+    maxRetries: 3, // max retries for 429, 5xx, and transient network errors (ECONNRESET, ETIMEDOUT, etc.)
+    includeErrorDetails: false, // opt in (true) to preserve rejectedValue, raw response data & raw AxiosError cause for debugging
   }
 );
+```
+
+## Error Handling (`HelpScoutApiError`)
+
+In v3.0.0+, Help Scout HTTP errors are wrapped in an exported `HelpScoutApiError` instead of leaking raw `AxiosError` objects:
+
+- **`status`**: HTTP status code from Help Scout (e.g., `400`, `401`, `404`, `429`, `500`).
+- **`message`**: Human-readable error message from Help Scout's response body.
+- **`logRef`**: Help Scout error UUID reference (when present) for support troubleshooting.
+- **`_embedded.errors`**: Array of `{ path, message }` validation details with `rejectedValue` **stripped by default** so customer PII never leaks into logs or error trackers.
+- **`response` / `cause`**: Accessible on the error instance as non-enumerable properties (excluded from `JSON.stringify(err)`). By default (`includeErrorDetails: false`), `response.data._embedded.errors` also strips `rejectedValue` and `cause` is a scrubbed `Error` without request headers, credentials, or raw payloads so `console.error` / Rollbar / Sentry traversing `error.cause` cannot leak PII or Bearer tokens.
+- **Opt-in debugging (`includeErrorDetails: true`)**: Pass `{ includeErrorDetails: true }` in `ClientOptions` when you want `rejectedValue` and `source` preserved on `_embedded.errors`, raw `response.data`, and the full original `AxiosError` attached on `err.cause`.
+
+```ts
+try {
+  await client.get("conversations", 999999999);
+} catch (err) {
+  if (err instanceof HelpScoutApiError) {
+    console.error(err.status, err.message, err.logRef, err._embedded.errors);
+  }
+}
 ```
 
 ## API v3 Endpoint Routing
@@ -93,13 +119,20 @@ and all `POST` / `PUT` / `PATCH` / `DELETE` mutations — continue using `/v2/`.
 ### Notable v2 → v3 Parameter Changes
 
 - **List Conversations (v3):** Uses typed parameters only (`inboxId` instead of `mailbox`, `assignedId` instead of
-  `assigned_to`, plus `contactId`, `status`, `tag`, `email`, `number`, `viewId`, `embed`, `sortField`, `sortOrder`, `cursor`).
-  The legacy `query`, `folder`, and `modifiedSince` parameters are no longer accepted — use `search("conversations", ...)` for query expressions.
+  `assigned_to`, plus `contactId`, `status`, `tag`, `email`, `number`, `viewId`, `embed`, `sortField`, `sortOrder`,
+  `createdSince`, `modifiedSince`, `customFieldsByIds` — which requires a single `inboxId` — and `cursor`).
+  The legacy `query` and `folder` parameters (along with v2 names `mailbox`, `assigned_to`, and `page`) are rejected
+  both at compile time (TypeScript `never`) and at runtime with a descriptive error — use `search("conversations", ...)`
+  for query expressions.
 - **List Customers (v3):** Uses exact, case-insensitive typed filters (`firstName`, `lastName`, `email`, `createdSince`,
   `modifiedSince`, `cursor`), always sorts newest-first by `createdAt`, and no longer supports mailbox filtering.
+  Removed v2 params (`query`, `mailbox`, `assigned_to`, `folder`, `page`) are rejected both in TypeScript and at runtime.
   Use `search("customers", ...)` for complex queries (such as `OR` logic, phone numbers, or background notes).
-- **Rate Limits on Search:** `Search Conversations (v3)` and `Search Customers (v3)` count as **2 requests** toward your API rate limit.
-- **System Users:** `Get Conversation (v3)` and `List Threads (v3)` preserve `system_user` types on `createdBy` / `assignee` / `assignedTo`.
+- **Search Query Limit & Rate Limits:** Both `Search Conversations (v3)` and `Search Customers (v3)` enforce Help Scout's
+  **500-character** query limit client-side and count as **2 requests** toward your API rate limit.
+- **System Users & Merged Conversations:** `Get Conversation (v3)` and `List Threads (v3)` preserve `system_user` types on
+  `createdBy` / `assignee` / `assignedTo`, and `get("conversations", id)` follows same-origin `301 Moved Permanently`
+  redirects for merged conversations.
 
 ## Testing
 
@@ -222,9 +255,19 @@ const threads = await client.list(
 );
 ```
 
-### `listPage()` — Single page with cursor & HAL pagination metadata
+### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
 
-Returns `{ items, nextCursor, nextUrl, hasMore, links, page? }` so you can drive cursor-based pagination manually:
+`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages:
+
+```js
+let page = await client.listPage("threads", undefined, "conversations", conversationId);
+while (page) {
+  console.log(`Fetched ${page.items.length} threads`);
+  page = await client.fetchNextPage(page);
+}
+```
+
+You can also pass `page.nextCursor` directly on cursor-based endpoints:
 
 ```js
 let cursor;
@@ -400,15 +443,62 @@ await client.delete("emails", 123456789, "customers", 987654321);
 
 ## addNoteToConversation();
 
+Adds an internal note to a conversation (`POST /v2/conversations/{id}/notes`). Optionally forwards extra note fields such as `user`, `attachments`, `imported`, `createdAt`, and `status`:
+
 ```js
 await client.addNoteToConversation(convoId, "Test Note");
+
+await client.addNoteToConversation(convoId, "Imported note with attachment", {
+  user: 12345,
+  status: "active",
+  imported: true,
+  createdAt: "2026-01-01T12:00:00Z",
+  attachments: [
+    { fileName: "log.txt", mimeType: "text/plain", data: "aGVsbG8=" },
+  ],
+});
+```
+
+## addReplyToConversation();
+
+Adds a reply thread to a conversation (`POST /v2/conversations/{id}/reply`):
+
+```js
+await client.addReplyToConversation(convoId, {
+  text: "Thanks for reaching out!",
+  customer: { id: customerId },
+  user: 12345,
+  draft: false,
+  status: "pending",
+  cc: ["cc@example.com"],
+});
+```
+
+## getAttachmentData();
+
+Fetches the base64-encoded file content of an attachment (`GET /v2/conversations/{id}/attachments/{attachmentId}/data`):
+
+```js
+const base64Data = await client.getAttachmentData(convoId, attachmentId);
+```
+
+## getConversationByNumber();
+
+Looks up a conversation by its human-readable conversation number (`GET /v3/conversations?number=...&status=all`) with an exact numeric match check, returning the conversation or `null`:
+
+```js
+const conversation = await client.getConversationByNumber(42105);
+// Optionally pass additional v3 list filters, e.g. embed:
+const withThreads = await client.getConversationByNumber(42105, {
+  embed: "threads",
+});
 ```
 
 # Public Base Methods
 
 ## authenticate();
 
-Note: This is called automatically before requests, but it is exposed if you ever need the access tokens for testing or debugging.
+Note: This is called automatically before requests using single-flight deduplication and a 60-second proactive expiry buffer, but it is exposed if you ever need the access tokens for testing or debugging.
 
 ```js
 await client.authenticate();
@@ -424,23 +514,36 @@ client.apiTokens: {
 }
 ```
 
-`"expiresAt"` is the epoch expiration time calculated to make comparing to `Date.now()`.
+`"expiresAt"` is the epoch expiration time (with a 60-second safety buffer subtracted) calculated for comparing against `Date.now()`.
 
 ## sendApiRequest();
 
-If you want to leverage the authentication and retry handling that comes with the client for a custom endpoint:
+If you want to leverage the authentication, retries, and `HelpScoutApiError` handling that comes with the client for a custom endpoint:
 
 ```js
-await client.sendApiRequest(method, url, data, params);
+await client.sendApiRequest(method, url, data, params, requestOptions);
 ```
 
 **method:** HTTP Method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`)
 
-**url:** Full URL (or path relative to `options.baseUrl`)
+**url:** Full URL, or a path relative to `options.baseUrl` (v2 by default) / `options.baseUrlV3` (when `requestOptions.version === "v3"`)
 
 **data:** Optional request body for `POST`/`PATCH`/`PUT` requests
 
 **params:** Optional query parameters object or `URLSearchParams`
+
+**requestOptions:** Optional `{ version?: "v2" | "v3", baseUrl?: string, timeout?: number }`
+
+```js
+// Custom relative v3 call without manually prepending client.options.baseUrlV3
+const res = await client.sendApiRequest(
+  "GET",
+  "conversations/123456",
+  undefined,
+  { embed: "threads" },
+  { version: "v3" }
+);
+```
 
 ## Help Wanted
 
