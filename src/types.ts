@@ -66,7 +66,23 @@ export interface ListConversationsParams {
   embed?: "threads";
   sortField?: ConversationSortField;
   sortOrder?: SortOrder;
+  /** Filter conversations created after this ISO-8601 timestamp. */
+  createdSince?: string;
+  /** Filter conversations modified after this ISO-8601 timestamp. */
+  modifiedSince?: string;
+  /** Filter by custom field IDs (`fieldId:value`). Requires a single `inboxId`. */
+  customFieldsByIds?: string | string[];
   cursor?: string;
+  /** @deprecated Removed in v3. Use `search("conversations", query, ...)` instead. */
+  query?: never;
+  /** @deprecated Removed in v3. Use `inboxId` instead. */
+  mailbox?: never;
+  /** @deprecated Removed in v3. Use `assignedId` instead. */
+  assigned_to?: never;
+  /** @deprecated Removed in v3. Filter by `viewId`, `status`, or `inboxId` instead. */
+  folder?: never;
+  /** @deprecated Removed in v3. Use `cursor`, `listPage()`, `fetchNextPage()`, or `listAll()` instead. */
+  page?: never;
   [key: string]: any;
 }
 
@@ -85,6 +101,16 @@ export interface ListCustomersParams {
   createdSince?: string;
   modifiedSince?: string;
   cursor?: string;
+  /** @deprecated Removed in v3. Use `search("customers", query, ...)` instead. */
+  query?: never;
+  /** @deprecated Removed in v3. Mailbox filtering is no longer supported on List Customers v3. */
+  mailbox?: never;
+  /** @deprecated Removed in v3. Not supported on List Customers v3. */
+  assigned_to?: never;
+  /** @deprecated Removed in v3. Not supported on List Customers v3. */
+  folder?: never;
+  /** @deprecated Removed in v3. Use `cursor`, `listPage()`, `fetchNextPage()`, or `listAll()` instead. */
+  page?: never;
   [key: string]: any;
 }
 
@@ -107,6 +133,12 @@ export type QueryParams =
   | ListCustomersParams
   | ListThreadsParams
   | Record<string, any>;
+
+export type ListParamsForResource<R extends string> = R extends "conversations"
+  ? ListConversationsParams
+  : R extends "customers"
+    ? ListCustomersParams
+    : QueryParams;
 
 export interface HalLink {
   href: string;

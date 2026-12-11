@@ -265,6 +265,9 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         viewId: "view-uuid-1",
         sortField: "modifiedAt",
         sortOrder: "desc",
+        createdSince: "2026-01-01T00:00:00Z",
+        modifiedSince: "2026-02-01T00:00:00Z",
+        customFieldsByIds: ["123:blue", "456:urgent"],
       });
 
       assert.strictEqual(conversations.length, 1);
@@ -279,7 +282,69 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         viewId: "view-uuid-1",
         sortField: "modifiedAt",
         sortOrder: "desc",
+        createdSince: "2026-01-01T00:00:00Z",
+        modifiedSince: "2026-02-01T00:00:00Z",
+        customFieldsByIds: "123:blue,456:urgent",
       });
+    });
+
+    it("rejects removed v2 params on auto-routed v3 list() calls without hitting the network", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) =>
+          createMockResponse(config, { _embedded: { conversations: [] } })
+      );
+
+      await assert.rejects(
+        () => client.list("conversations", { query: "status:active" }),
+        /Removed v2 query parameter\(s\).*GET \/v3\/conversations.*"query".*search\("conversations"/
+      );
+      await assert.rejects(
+        () => client.listPage("conversations", { mailbox: 123 }),
+        /"mailbox".*"inboxId"/
+      );
+      await assert.rejects(
+        () => client.listAll("conversations", { assigned_to: 45 }),
+        /"assigned_to".*"assignedId"/
+      );
+      await assert.rejects(
+        () => client.list("conversations", { folder: 99 }),
+        /"folder".*"viewId"/
+      );
+      await assert.rejects(
+        () => client.list("conversations", { page: 2 }),
+        /"page".*cursor/
+      );
+      await assert.rejects(
+        () => client.list("customers", { query: "email:a@b.com", mailbox: 1, page: 3 }),
+        /GET \/v3\/customers.*"query".*"mailbox".*"page"/
+      );
+      // Also rejects legacy query strings, URLSearchParams, and empty parent args
+      await assert.rejects(
+        () => client.list("conversations", "mailbox=123&page=2"),
+        /"mailbox".*"page"/
+      );
+      await assert.rejects(
+        () =>
+          client.list(
+            "customers",
+            new URLSearchParams({ query: "firstName:John" }),
+            "",
+            ""
+          ),
+        /"query".*search\("customers"/
+      );
+
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+
+      // Explicit undefined/null values for removed params are stripped and allowed
+      await client.list("conversations", {
+        inboxId: 123,
+        mailbox: undefined,
+        query: null,
+      });
+      assert.strictEqual(apiRequests.length, 1);
+      assert.deepStrictEqual(apiRequests[0].params, { inboxId: 123 });
     });
 
     it("keeps Organization Conversations on /v2/organizations/{id}/conversations", async function () {
@@ -606,9 +671,13 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.deepStrictEqual(customers, [{ id: 401, firstName: "John" }]);
     });
 
-    it("validates search resource and non-empty query", async function () {
-      const { client } = setupMockClient(async (_req, config) =>
-        createMockResponse(config, {})
+    it("validates search resource, non-empty query, and 500-character limit", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) =>
+          createMockResponse(config, {
+            _embedded: { conversations: [], customers: [] },
+            _links: {},
+          })
       );
 
       await assert.rejects(
@@ -619,6 +688,32 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         () => client.search("conversations", "   "),
         /non-empty query string is required/
       );
+
+      const overLimitQuery = "a".repeat(501);
+      await assert.rejects(
+        () => client.search("conversations", overLimitQuery),
+        /500-character limit/
+      );
+      await assert.rejects(
+        () => client.searchPage("customers", overLimitQuery),
+        /500-character limit/
+      );
+      await assert.rejects(
+        () => client.searchAll("conversations", overLimitQuery),
+        /500-character limit/
+      );
+      await assert.rejects(
+        () => client.list("conversations/search", { query: overLimitQuery }),
+        /500-character limit/
+      );
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+
+      // Exactly 500 characters is allowed
+      const exactLimitQuery = "a".repeat(500);
+      await client.search("conversations", exactLimitQuery);
+      assert.strictEqual(apiRequests.length, 1);
+      assert.strictEqual(apiRequests[0].params.query, exactLimitQuery);
     });
   });
 

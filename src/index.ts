@@ -6,6 +6,7 @@ const BASE_URL_V2 = "https://api.helpscout.net/v2/";
 const BASE_URL_V3 = "https://api.helpscout.net/v3/";
 const RATE_LIMIT = 200; // tightest rate limit possible is 150 ms between calls
 const MAX_RATE_LIMIT_RETRIES = 5;
+const MAX_SEARCH_QUERY_LENGTH = 500;
 
 const V3_LIST_RESOURCES = new Set([
   "customers",
@@ -19,6 +20,14 @@ const SEARCH_RESOURCES = new Set<Types.SearchResource>([
   "customers",
 ]);
 
+const REMOVED_V2_LIST_PARAMS = [
+  "query",
+  "mailbox",
+  "assigned_to",
+  "folder",
+  "page",
+] as const;
+
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
   _authRetried?: boolean;
   _rateLimitRetries?: number;
@@ -27,6 +36,8 @@ interface RetryableRequestConfig extends InternalAxiosRequestConfig {
 interface ResolvedListEndpoint {
   url: string;
   embeddedKey: string;
+  v3ListResource?: "conversations" | "customers";
+  isV3Search?: boolean;
 }
 
 interface ResolvedGetEndpoint {
@@ -86,6 +97,26 @@ function parseRetryAfterMs(headers: any, fallbackMs: number): number {
     }
   }
   return fallbackMs;
+}
+
+function describeRemovedV2Param(
+  param: (typeof REMOVED_V2_LIST_PARAMS)[number],
+  resource: "conversations" | "customers"
+): string {
+  switch (param) {
+    case "query":
+      return `"query" (use search("${resource}", query, params) instead)`;
+    case "mailbox":
+      return resource === "conversations"
+        ? `"mailbox" (use "inboxId" instead)`
+        : `"mailbox" (mailbox filtering is no longer supported on List Customers v3)`;
+    case "assigned_to":
+      return `"assigned_to" (use "assignedId" instead)`;
+    case "folder":
+      return `"folder" (filter by "viewId", "status", or "inboxId" instead)`;
+    case "page":
+      return `"page" (use cursor pagination via "cursor", listPage(), fetchNextPage(), or listAll() instead)`;
+  }
 }
 
 class HelpScoutClient {
@@ -268,6 +299,50 @@ class HelpScoutClient {
     return Object.keys(cleaned).length > 0 ? cleaned : undefined;
   }
 
+  #validateListParams(
+    endpoint: ResolvedListEndpoint,
+    params: Record<string, any> | URLSearchParams | undefined
+  ): void {
+    if (params === undefined) {
+      return;
+    }
+
+    if (endpoint.v3ListResource !== undefined) {
+      const offending: string[] = [];
+      for (let i = 0; i < REMOVED_V2_LIST_PARAMS.length; i++) {
+        const param = REMOVED_V2_LIST_PARAMS[i];
+        const hasParam =
+          params instanceof URLSearchParams
+            ? params.has(param)
+            : Object.prototype.hasOwnProperty.call(params, param);
+        if (hasParam) {
+          offending.push(
+            describeRemovedV2Param(param, endpoint.v3ListResource)
+          );
+        }
+      }
+
+      if (offending.length > 0) {
+        throw new Error(
+          `Removed v2 query parameter(s) are not supported on GET /v3/${endpoint.v3ListResource}: ${offending.join("; ")}`
+        );
+      }
+    }
+
+    if (endpoint.isV3Search) {
+      const queryValue =
+        params instanceof URLSearchParams ? params.get("query") : params.query;
+      if (
+        typeof queryValue === "string" &&
+        queryValue.length > MAX_SEARCH_QUERY_LENGTH
+      ) {
+        throw new Error(
+          `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${queryValue.length} characters)`
+        );
+      }
+    }
+  }
+
   #resolveListEndpoint(
     resource: string,
     parentResource?: string,
@@ -283,12 +358,19 @@ class HelpScoutClient {
 
     if (!hasParent) {
       if (V3_LIST_RESOURCES.has(normalizedResource)) {
-        const embeddedKey = normalizedResource.endsWith("/search")
+        const isV3Search = normalizedResource.endsWith("/search");
+        const embeddedKey = isV3Search
           ? normalizedResource.slice(0, -"/search".length)
           : normalizedResource;
         return {
           url: this.options.baseUrlV3 + normalizedResource,
           embeddedKey,
+          v3ListResource:
+            normalizedResource === "conversations" ||
+            normalizedResource === "customers"
+              ? normalizedResource
+              : undefined,
+          isV3Search,
         };
       }
 
@@ -363,9 +445,8 @@ class HelpScoutClient {
   async #fetchPage<T = any>(
     url: string,
     embeddedKey: string,
-    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null
+    params?: Record<string, any> | URLSearchParams
   ): Promise<HelpScoutClient.PaginatedResponse<T>> {
-    const params = this.#normalizeQueryParams(queryParams);
     const response = await this.sendApiRequest("GET", url, undefined, params);
     const data = response.data ?? {};
     const rawItems = data._embedded?.[embeddedKey];
@@ -393,7 +474,7 @@ class HelpScoutClient {
   async #fetchAllPages<T = any>(
     initialUrl: string,
     embeddedKey: string,
-    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
+    params?: Record<string, any> | URLSearchParams,
     options?: HelpScoutClient.PaginationOptions
   ): Promise<T[]> {
     const maxPages = options?.maxPages;
@@ -406,11 +487,7 @@ class HelpScoutClient {
     const allItems: T[] = [];
     const visitedUrls = new Set<string>();
 
-    let currentPage = await this.#fetchPage<T>(
-      initialUrl,
-      embeddedKey,
-      queryParams
-    );
+    let currentPage = await this.#fetchPage<T>(initialUrl, embeddedKey, params);
     allItems.push(...currentPage.items);
 
     if (currentPage.links.self?.href) {
@@ -456,6 +533,11 @@ class HelpScoutClient {
     if (typeof query !== "string" || query.trim() === "") {
       throw new Error("A non-empty query string is required for search");
     }
+    if (query.length > MAX_SEARCH_QUERY_LENGTH) {
+      throw new Error(
+        `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${query.length} characters)`
+      );
+    }
   }
 
   async sendApiRequest(
@@ -494,33 +576,103 @@ class HelpScoutClient {
 
   async listPage<T = any>(
     resource: string,
+    queryParams:
+      | HelpScoutClient.QueryParams
+      | string
+      | URLSearchParams
+      | null
+      | undefined,
+    parentResource: string,
+    parentResourceId: string | number
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async listPage<T = any, R extends string = string>(
+    resource: R,
+    queryParams?:
+      | HelpScoutClient.ListParamsForResource<R>
+      | string
+      | URLSearchParams
+      | null,
+    parentResource?: undefined,
+    parentResourceId?: undefined
+  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
+  async listPage<T = any>(
+    resource: string,
     queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
     parentResource?: string,
     parentResourceId?: string | number
   ): Promise<HelpScoutClient.PaginatedResponse<T>> {
-    const { url, embeddedKey } = this.#resolveListEndpoint(
+    const endpoint = this.#resolveListEndpoint(
       resource,
       parentResource,
       parentResourceId
     );
-    return await this.#fetchPage<T>(url, embeddedKey, queryParams);
+    const params = this.#normalizeQueryParams(queryParams);
+    this.#validateListParams(endpoint, params);
+    return await this.#fetchPage<T>(endpoint.url, endpoint.embeddedKey, params);
   }
 
+  async list<T = any>(
+    resource: string,
+    queryParams:
+      | HelpScoutClient.QueryParams
+      | string
+      | URLSearchParams
+      | null
+      | undefined,
+    parentResource: string,
+    parentResourceId: string | number
+  ): Promise<T[]>;
+  async list<T = any, R extends string = string>(
+    resource: R,
+    queryParams?:
+      | HelpScoutClient.ListParamsForResource<R>
+      | string
+      | URLSearchParams
+      | null,
+    parentResource?: undefined,
+    parentResourceId?: undefined
+  ): Promise<T[]>;
   async list<T = any>(
     resource: string,
     queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
     parentResource?: string,
     parentResourceId?: string | number
   ): Promise<T[]> {
-    const page = await this.listPage<T>(
-      resource,
-      queryParams,
-      parentResource,
-      parentResourceId
-    );
+    const page =
+      parentResource !== undefined && parentResourceId !== undefined
+        ? await this.listPage<T>(
+            resource,
+            queryParams,
+            parentResource,
+            parentResourceId
+          )
+        : await this.listPage<T>(resource, queryParams);
     return page.items;
   }
 
+  async listAll<T = any>(
+    resource: string,
+    queryParams:
+      | HelpScoutClient.QueryParams
+      | string
+      | URLSearchParams
+      | null
+      | undefined,
+    parentResource: string,
+    parentResourceId: string | number,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
+  async listAll<T = any, R extends string = string>(
+    resource: R,
+    queryParams?:
+      | HelpScoutClient.ListParamsForResource<R>
+      | string
+      | URLSearchParams
+      | null,
+    parentResource?: undefined,
+    parentResourceId?: undefined,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<T[]>;
   async listAll<T = any>(
     resource: string,
     queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
@@ -528,12 +680,19 @@ class HelpScoutClient {
     parentResourceId?: string | number,
     options?: HelpScoutClient.PaginationOptions
   ): Promise<T[]> {
-    const { url, embeddedKey } = this.#resolveListEndpoint(
+    const endpoint = this.#resolveListEndpoint(
       resource,
       parentResource,
       parentResourceId
     );
-    return await this.#fetchAllPages<T>(url, embeddedKey, queryParams, options);
+    const params = this.#normalizeQueryParams(queryParams);
+    this.#validateListParams(endpoint, params);
+    return await this.#fetchAllPages<T>(
+      endpoint.url,
+      endpoint.embeddedKey,
+      params,
+      options
+    );
   }
 
   async searchPage<T = any>(
@@ -558,7 +717,9 @@ class HelpScoutClient {
   ): Promise<HelpScoutClient.PaginatedResponse<T>> {
     this.#validateSearchInput(resource, query);
     const url = `${this.options.baseUrlV3}${resource}/search`;
-    const mergedParams = Object.assign({}, queryParams, { query });
+    const mergedParams = this.#normalizeQueryParams(
+      Object.assign({}, queryParams, { query })
+    );
     return await this.#fetchPage<T>(url, resource, mergedParams);
   }
 
@@ -612,7 +773,9 @@ class HelpScoutClient {
   ): Promise<T[]> {
     this.#validateSearchInput(resource, query);
     const url = `${this.options.baseUrlV3}${resource}/search`;
-    const mergedParams = Object.assign({}, queryParams, { query });
+    const mergedParams = this.#normalizeQueryParams(
+      Object.assign({}, queryParams, { query })
+    );
     return await this.#fetchAllPages<T>(url, resource, mergedParams, options);
   }
 
@@ -747,6 +910,8 @@ namespace HelpScoutClient {
   export type ListThreadsParams = Types.ListThreadsParams;
   export type SearchQueryParams = Types.SearchQueryParams;
   export type QueryParams = Types.QueryParams;
+  export type ListParamsForResource<R extends string> =
+    Types.ListParamsForResource<R>;
   export type HalLink = Types.HalLink;
   export type HalLinks = Types.HalLinks;
   export type PageMetadata = Types.PageMetadata;
@@ -774,6 +939,7 @@ export type {
   ListThreadsParams,
   SearchQueryParams,
   QueryParams,
+  ListParamsForResource,
   HalLink,
   HalLinks,
   PageMetadata,
