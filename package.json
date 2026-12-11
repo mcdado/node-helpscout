@@ -1,9 +1,12 @@
 {
   "name": "node-helpscout",
-  "version": "3.0.0",
+  "version": "3.0.0-rc1",
   "description": "Simple wrapper class to access Help Scout's Mailbox API (v2 & v3); handles Client Credentials Flow authentication",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "directories": {
     "test": "test"
   },
