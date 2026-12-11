@@ -13,7 +13,7 @@ export interface ClientOptions {
   rateLimit: number;
   /** Request timeout in milliseconds applied to API and OAuth2 requests. */
   timeout: number;
-  /** Maximum retry attempts for 429 rate limits, 5xx responses, and transient network errors. */
+  /** Maximum retry attempts for 429 rate limits, and for 5xx / transient network errors on idempotent requests (GET/HEAD/OPTIONS/PUT/DELETE). */
   maxRetries: number;
   /** When true, preserves raw error details (rejectedValue, source, raw response data, and AxiosError cause) for debugging. Defaults to false (PII-safe). */
   includeErrorDetails: boolean;
@@ -25,7 +25,7 @@ export interface OptionsParams {
   rateLimit?: number;
   /** Request timeout in milliseconds applied to API and OAuth2 requests (default: 30000). */
   timeout?: number;
-  /** Maximum retry attempts for 429 rate limits, 5xx responses, and transient network errors (default: 3). */
+  /** Maximum retry attempts for 429 rate limits, and for 5xx / transient network errors on idempotent requests (default: 3). */
   maxRetries?: number;
   /** Opt in to preserving raw Help Scout error details (rejectedValue, source, raw response data, and AxiosError cause) for debugging (default: false). */
   includeErrorDetails?: boolean;

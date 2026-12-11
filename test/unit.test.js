@@ -1568,6 +1568,114 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(brokenReqs.length, 2);
     });
 
+    it("does not retry non-idempotent writes (POST, PATCH) on 5xx or transient network errors", async function () {
+      // Simulate connection reset after a committed reply -> must NOT send a duplicate POST
+      const { client: resetClient, apiRequests: resetReqs } = setupMockClient(
+        async (_req, config) => {
+          throw new axios.AxiosError("socket hang up", "ECONNRESET", config);
+        },
+        { rateLimit: 1, maxRetries: 3 }
+      );
+
+      await assert.rejects(
+        () =>
+          resetClient.addReplyToConversation(55, {
+            text: "Reply once",
+            customer: { id: 42 },
+          }),
+        (err) => err.code === "ECONNRESET"
+      );
+      await assert.rejects(
+        () => resetClient.addNoteToConversation(55, "Note once"),
+        (err) => err.code === "ECONNRESET"
+      );
+      await assert.rejects(
+        () =>
+          resetClient.updatePatch("conversations", 55, {
+            op: "add",
+            path: "/tags",
+            value: "vip",
+          }),
+        (err) => err.code === "ECONNRESET"
+      );
+      assert.strictEqual(resetReqs.length, 3);
+
+      // 5xx on POST / PATCH must also fail immediately without retrying
+      const { client: serverErrClient, apiRequests: serverErrReqs } =
+        setupMockClient(
+          async (_req, config) => {
+            throw createAxiosHttpError(config, 503, {
+              message: "Service Unavailable",
+            });
+          },
+          { rateLimit: 1, maxRetries: 3 }
+        );
+
+      await assert.rejects(
+        () => serverErrClient.create("customers", { firstName: "Jane" }),
+        (err) => err instanceof HelpScoutApiError && err.status === 503
+      );
+      await assert.rejects(
+        () =>
+          serverErrClient.updatePatch("conversations", 55, {
+            op: "replace",
+            path: "/subject",
+            value: "Updated",
+          }),
+        (err) => err instanceof HelpScoutApiError && err.status === 503
+      );
+      assert.strictEqual(serverErrReqs.length, 2);
+
+      // Idempotent writes (PUT, DELETE) and pre-execution 429 on POST still retry
+      let putAttempt = 0;
+      let deleteAttempt = 0;
+      let post429Attempt = 0;
+      const { client: retryClient } = setupMockClient(
+        async (req, config) => {
+          if (req.method === "PUT") {
+            putAttempt += 1;
+            if (putAttempt === 1) {
+              throw new axios.AxiosError("socket hang up", "ECONNRESET", config);
+            }
+            return createMockResponse(config, {}, 204);
+          }
+          if (req.method === "DELETE") {
+            deleteAttempt += 1;
+            if (deleteAttempt === 1) {
+              throw createAxiosHttpError(config, 502, {
+                message: "Bad Gateway",
+              });
+            }
+            return createMockResponse(config, {}, 204);
+          }
+          if (req.method === "POST") {
+            post429Attempt += 1;
+            if (post429Attempt === 1) {
+              throw createAxiosHttpError(
+                config,
+                429,
+                { message: "Too Many Requests" },
+                { "retry-after": "0.005" }
+              );
+            }
+            return createMockResponse(config, {}, 201, {
+              "resource-id": "555",
+            });
+          }
+          return createMockResponse(config, {});
+        },
+        { rateLimit: 1, maxRetries: 2 }
+      );
+
+      await retryClient.updatePut("customers", 1, { firstName: "Jane" });
+      await retryClient.delete("conversations", 55);
+      const createdId = await retryClient.addNoteToConversation(55, "Retry 429");
+      assert.strictEqual(putAttempt, 2);
+      assert.strictEqual(deleteAttempt, 2);
+      assert.strictEqual(post429Attempt, 2);
+      assert.strictEqual(createdId, "555");
+    });
+
     it("wraps HTTP errors in PII-safe HelpScoutApiError stripping rejectedValue", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) => {
         throw createAxiosHttpError(config, 400, {

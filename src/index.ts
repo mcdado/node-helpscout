@@ -48,6 +48,17 @@ const TRANSIENT_NETWORK_ERROR_CODES = new Set([
   "ERR_NETWORK",
 ]);
 
+// RFC 9110 idempotent methods safe to replay on ambiguous 5xx / network failures.
+// Non-idempotent writes (POST, PATCH) are excluded so a dropped response after a
+// committed write cannot duplicate replies, notes, or resources.
+const IDEMPOTENT_HTTP_METHODS = new Set([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PUT",
+  "DELETE",
+]);
+
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
   _authRetried?: boolean;
   _authToken?: string;
@@ -350,7 +361,10 @@ class HelpScoutClient {
         const isTransientNetwork =
           error.response === undefined && isTransientNetworkError(error);
 
-        if (isServerError || isTransientNetwork) {
+        if (
+          (isServerError || isTransientNetwork) &&
+          IDEMPOTENT_HTTP_METHODS.has(method)
+        ) {
           const retries = requestConfig._retryCount ?? 0;
           if (retries < this.options.maxRetries) {
             requestConfig._retryCount = retries + 1;

@@ -70,7 +70,7 @@ const client = new HelpScoutClient(
     baseUrlV3: "https://api.helpscout.net/v3/", // derived automatically if baseUrl ends with /v2/
     rateLimit: 200, // base ms delay for exponential backoff & fallback when Retry-After is absent
     timeout: 30000, // request timeout in ms (applied to API and OAuth2 token requests)
-    maxRetries: 3, // max retries for 429, 5xx, and transient network errors (ECONNRESET, ETIMEDOUT, etc.)
+    maxRetries: 3, // max retries for 429 (all methods) and 5xx / transient network errors on idempotent methods (GET/HEAD/OPTIONS/PUT/DELETE)
     includeErrorDetails: false, // opt in (true) to preserve rejectedValue, raw response data & raw AxiosError cause for debugging
   }
 );
