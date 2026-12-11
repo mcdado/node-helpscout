@@ -1,11 +1,20 @@
-import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from "axios";
+import axios, {
+  type AxiosError,
+  type AxiosInstance,
+  type InternalAxiosRequestConfig,
+} from "axios";
+import { HelpScoutApiError } from "./errors";
 import type * as Types from "./types";
 
 // Defaults
 const BASE_URL_V2 = "https://api.helpscout.net/v2/";
 const BASE_URL_V3 = "https://api.helpscout.net/v3/";
 const RATE_LIMIT = 200; // tightest rate limit possible is 150 ms between calls
-const MAX_RATE_LIMIT_RETRIES = 5;
+const DEFAULT_TIMEOUT_MS = 30000;
+const DEFAULT_MAX_RETRIES = 3;
+const MAX_BACKOFF_MS = 30000;
+const MAX_REDIRECTS = 5;
+const TOKEN_EXPIRY_BUFFER_MS = 60000;
 const MAX_SEARCH_QUERY_LENGTH = 500;
 
 const V3_LIST_RESOURCES = new Set([
@@ -28,9 +37,20 @@ const REMOVED_V2_LIST_PARAMS = [
   "page",
 ] as const;
 
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNABORTED",
+  "EPIPE",
+  "EAI_AGAIN",
+  "ERR_NETWORK",
+]);
+
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
   _authRetried?: boolean;
-  _rateLimitRetries?: number;
+  _authToken?: string;
+  _retryCount?: number;
+  _redirectCount?: number;
 }
 
 interface ResolvedListEndpoint {
@@ -87,16 +107,69 @@ function extractCursorFromUrl(
   }
 }
 
+function getHeaderCaseInsensitive(headers: any, name: string): any {
+  if (!headers) {
+    return undefined;
+  }
+  if (typeof headers.get === "function") {
+    const value = headers.get(name);
+    if (value !== undefined && value !== null) {
+      return value;
+    }
+  }
+  const lower = name.toLowerCase();
+  if (headers[lower] !== undefined) {
+    return headers[lower];
+  }
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === lower) {
+      return headers[keys[i]];
+    }
+  }
+  return undefined;
+}
+
 function parseRetryAfterMs(headers: any, fallbackMs: number): number {
   const raw =
-    headers?.["x-ratelimit-retry-after"] ?? headers?.["retry-after"];
+    getHeaderCaseInsensitive(headers, "x-ratelimit-retry-after") ??
+    getHeaderCaseInsensitive(headers, "retry-after");
   if (raw !== undefined && raw !== null) {
-    const seconds = Number(raw);
-    if (Number.isFinite(seconds) && seconds > 0) {
-      return Math.ceil(seconds * 1000);
+    const trimmed = String(raw).trim();
+    if (trimmed !== "") {
+      const seconds = Number(trimmed);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        return Math.ceil(seconds * 1000);
+      }
+      const dateMs = Date.parse(trimmed);
+      if (Number.isFinite(dateMs)) {
+        const deltaMs = dateMs - Date.now();
+        return deltaMs > 0 ? deltaMs : fallbackMs;
+      }
     }
   }
   return fallbackMs;
+}
+
+function computeBackoffMs(baseMs: number, retryAttempt: number): number {
+  if (baseMs <= 0) {
+    return 0;
+  }
+  return Math.min(baseMs * Math.pow(2, retryAttempt), MAX_BACKOFF_MS);
+}
+
+function isTransientNetworkError(error: AxiosError): boolean {
+  return (
+    typeof error.code === "string" &&
+    TRANSIENT_NETWORK_ERROR_CODES.has(error.code)
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function describeRemovedV2Param(
@@ -124,6 +197,7 @@ class HelpScoutClient {
   apiTokens: HelpScoutClient.ApiAuthTokens | undefined;
   options: HelpScoutClient.ClientOptions;
   httpClient: AxiosInstance;
+  #authPromise: Promise<HelpScoutClient.ApiAuthTokens> | undefined;
 
   constructor(
     credentials: HelpScoutClient.ApiCredentials,
@@ -140,10 +214,14 @@ class HelpScoutClient {
       baseUrl,
       baseUrlV3,
       rateLimit: options?.rateLimit ?? RATE_LIMIT,
+      timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS,
+      maxRetries: options?.maxRetries ?? DEFAULT_MAX_RETRIES,
+      includeErrorDetails: options?.includeErrorDetails ?? false,
     };
 
     this.httpClient = axios.create({
       baseURL: this.options.baseUrl,
+      timeout: this.options.timeout,
       headers: {
         "Content-Type": "application/json",
       },
@@ -152,6 +230,8 @@ class HelpScoutClient {
     this.httpClient.interceptors.request.use(async (config) => {
       if (this.apiTokens !== undefined) {
         config.headers.Authorization = `Bearer ${this.apiTokens.accessToken}`;
+        (config as RetryableRequestConfig)._authToken =
+          this.apiTokens.accessToken;
       }
       return config;
     });
@@ -159,30 +239,112 @@ class HelpScoutClient {
     this.httpClient.interceptors.response.use(
       (response) => response,
       async (error) => {
-        if (!axios.isAxiosError(error) || !error.config) {
+        if (error instanceof HelpScoutApiError) {
           return await Promise.reject(error);
         }
 
-        const requestConfig = error.config as RetryableRequestConfig;
+        if (!axios.isAxiosError(error)) {
+          return await Promise.reject(error);
+        }
 
-        if (error.response?.status === 401 && !requestConfig._authRetried) {
+        if (!error.config) {
+          return await Promise.reject(
+            error.response !== undefined
+              ? HelpScoutApiError.fromAxiosError(error, {
+                  includeErrorDetails: this.options.includeErrorDetails,
+                })
+              : error
+          );
+        }
+
+        const requestConfig = error.config as RetryableRequestConfig;
+        const status = error.response?.status;
+        const method = (requestConfig.method ?? "GET").toUpperCase();
+
+        // Follow same-origin 301 Moved Permanently redirects (e.g. merged
+        // conversations) when surfaced by an adapter or transport.
+        if (status === 301 && (method === "GET" || method === "HEAD")) {
+          const location = getHeaderCaseInsensitive(
+            error.response?.headers,
+            "location"
+          );
+          const redirects = requestConfig._redirectCount ?? 0;
+          if (
+            typeof location === "string" &&
+            location.trim() !== "" &&
+            redirects < MAX_REDIRECTS
+          ) {
+            let nextUrl: string | undefined;
+            try {
+              const currentUrl = resolveUrl(
+                requestConfig.url ?? "",
+                requestConfig.baseURL ?? this.options.baseUrl
+              );
+              const candidateUrl = resolveUrl(location.trim(), currentUrl);
+              if (
+                new URL(candidateUrl).origin === new URL(currentUrl).origin
+              ) {
+                nextUrl = candidateUrl;
+              }
+            } catch {
+              nextUrl = undefined;
+            }
+            if (nextUrl !== undefined) {
+              requestConfig._redirectCount = redirects + 1;
+              requestConfig.url = nextUrl;
+              requestConfig.params = undefined;
+              return await this.httpClient.request(requestConfig);
+            }
+          }
+        }
+
+        if (status === 401 && !requestConfig._authRetried) {
           requestConfig._authRetried = true;
-          this.apiTokens = undefined;
-          await this.authenticate();
+          await this.#refreshTokenAfterUnauthorized(requestConfig._authToken);
           return await this.httpClient.request(requestConfig);
         }
 
-        if (error.response?.status === 429) {
-          const retries = requestConfig._rateLimitRetries ?? 0;
-          if (retries < MAX_RATE_LIMIT_RETRIES) {
-            requestConfig._rateLimitRetries = retries + 1;
-            const retryAfterMs = parseRetryAfterMs(
-              error.response.headers,
-              this.options.rateLimit
+        if (status === 429) {
+          const retries = requestConfig._retryCount ?? 0;
+          if (retries < this.options.maxRetries) {
+            requestConfig._retryCount = retries + 1;
+            const fallbackMs = computeBackoffMs(
+              this.options.rateLimit,
+              retries
             );
-            await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
+            const retryAfterMs = parseRetryAfterMs(
+              error.response?.headers,
+              fallbackMs
+            );
+            await sleep(retryAfterMs);
             return await this.httpClient.request(requestConfig);
           }
+        }
+
+        const isServerError =
+          status !== undefined && status >= 500 && status <= 599;
+        const isTransientNetwork =
+          error.response === undefined && isTransientNetworkError(error);
+
+        if (isServerError || isTransientNetwork) {
+          const retries = requestConfig._retryCount ?? 0;
+          if (retries < this.options.maxRetries) {
+            requestConfig._retryCount = retries + 1;
+            const backoffMs = computeBackoffMs(this.options.rateLimit, retries);
+            const delayMs = isServerError
+              ? parseRetryAfterMs(error.response?.headers, backoffMs)
+              : backoffMs;
+            await sleep(delayMs);
+            return await this.httpClient.request(requestConfig);
+          }
+        }
+
+        if (error.response !== undefined) {
+          return await Promise.reject(
+            HelpScoutApiError.fromAxiosError(error, {
+              includeErrorDetails: this.options.includeErrorDetails,
+            })
+          );
         }
 
         return await Promise.reject(error);
@@ -190,12 +352,58 @@ class HelpScoutClient {
     );
   }
 
-  async authenticate(): Promise<void> {
+  #isTokenValid(): boolean {
+    return (
+      this.apiTokens !== undefined && this.apiTokens.expiresAt > Date.now()
+    );
+  }
+
+  #startTokenFetch(): Promise<HelpScoutClient.ApiAuthTokens> {
+    if (this.#authPromise === undefined) {
+      const promise = this.#fetchAccessToken();
+      this.#authPromise = promise;
+      promise.then(
+        () => {
+          if (this.#authPromise === promise) {
+            this.#authPromise = undefined;
+          }
+        },
+        () => {
+          if (this.#authPromise === promise) {
+            this.#authPromise = undefined;
+          }
+        }
+      );
+    }
+    return this.#authPromise;
+  }
+
+  async #refreshTokenAfterUnauthorized(failedToken?: string): Promise<void> {
+    if (this.#authPromise !== undefined) {
+      await this.#authPromise;
+      return;
+    }
+
     if (
-      this.apiTokens === undefined ||
-      this.apiTokens.expiresAt <= Date.now()
+      this.apiTokens !== undefined &&
+      this.apiTokens.expiresAt > Date.now() &&
+      (failedToken === undefined || this.apiTokens.accessToken !== failedToken)
     ) {
-      await this.#fetchAccessToken();
+      return;
+    }
+
+    this.apiTokens = undefined;
+    await this.#startTokenFetch();
+  }
+
+  async authenticate(): Promise<void> {
+    if (this.#authPromise !== undefined) {
+      await this.#authPromise;
+      return;
+    }
+
+    if (!this.#isTokenValid()) {
+      await this.#startTokenFetch();
     }
   }
 
@@ -206,16 +414,27 @@ class HelpScoutClient {
       );
     }
 
-    const response = await axios({
-      url: this.options.baseUrl + "oauth2/token",
-      method: "POST",
-      // Sent as a form body so the credentials stay out of the URL.
-      data: new URLSearchParams({
-        grant_type: "client_credentials",
-        client_id: this.apiCredentials.clientId,
-        client_secret: this.apiCredentials.clientSecret,
-      }),
-    });
+    let response;
+    try {
+      response = await axios({
+        url: this.options.baseUrl + "oauth2/token",
+        method: "POST",
+        timeout: this.options.timeout,
+        // Sent as a form body so the credentials stay out of the URL.
+        data: new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: this.apiCredentials.clientId,
+          client_secret: this.apiCredentials.clientSecret,
+        }),
+      });
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response !== undefined) {
+        throw HelpScoutApiError.fromAxiosError(error, {
+          includeErrorDetails: this.options.includeErrorDetails,
+        });
+      }
+      throw error;
+    }
 
     const tokenData = response.data;
     const rawExpiresIn = tokenData?.expires_in;
@@ -235,7 +454,7 @@ class HelpScoutClient {
     this.apiTokens = {
       accessToken: tokenData.access_token,
       refreshToken: tokenData.refresh_token,
-      expiresAt: expiresIn * 1000 + Date.now(),
+      expiresAt: Date.now() + expiresIn * 1000 - TOKEN_EXPIRY_BUFFER_MS,
     };
 
     return this.apiTokens;
@@ -508,7 +727,7 @@ class HelpScoutClient {
       visitedUrls.add(nextUrl);
 
       if (delayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await sleep(delayMs);
       }
 
       // Follow _links.next directly without re-passing queryParams, as it already
@@ -917,7 +1136,11 @@ namespace HelpScoutClient {
   export type PageMetadata = Types.PageMetadata;
   export type PaginatedResponse<T = any> = Types.PaginatedResponse<T>;
   export type PaginationOptions = Types.PaginationOptions;
+  export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
+  export type HelpScoutApiErrorResponse = Types.HelpScoutApiErrorResponse;
 }
+
+export { HelpScoutApiError };
 
 export type {
   HttpMethod,
@@ -945,6 +1168,8 @@ export type {
   PageMetadata,
   PaginatedResponse,
   PaginationOptions,
+  HelpScoutApiErrorDetail,
+  HelpScoutApiErrorResponse,
 } from "./types";
 
 export default HelpScoutClient;

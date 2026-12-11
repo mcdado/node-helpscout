@@ -1,9 +1,11 @@
 /* eslint-env mocha */
 
 const assert = require("assert");
+const util = require("util");
 const axios = require("axios");
 
 const HelpScoutClient = require("../dist/index").default;
+const { HelpScoutApiError } = require("../dist/index");
 
 function createMockResponse(config, data, status = 200, headers = {}) {
   return {
@@ -55,6 +57,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         params: config.params,
         data: config.data,
         headers: config.headers,
+        timeout: config.timeout,
       });
       tokenCount += 1;
       return createMockResponse(config, {
@@ -78,6 +81,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         params: config.params,
         data: config.data ? JSON.parse(config.data) : undefined,
         headers: config.headers,
+        timeout: config.timeout,
       };
       apiRequests.push(record);
       return await handler(record, config);
@@ -98,6 +102,55 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         "https://api.helpscout.net/v3/"
       );
       assert.strictEqual(client.options.rateLimit, 200);
+      assert.strictEqual(client.options.timeout, 30000);
+      assert.strictEqual(client.options.maxRetries, 3);
+      assert.strictEqual(client.options.includeErrorDetails, false);
+    });
+
+    it("applies configured timeout and maxRetries to API and OAuth2 requests", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) =>
+          createMockResponse(config, { _embedded: { mailboxes: [] } }),
+        { timeout: 4500, maxRetries: 1 }
+      );
+
+      assert.strictEqual(client.options.timeout, 4500);
+      assert.strictEqual(client.options.maxRetries, 1);
+
+      await client.list("mailboxes");
+      assert.strictEqual(authRequests[0].timeout, 4500);
+      assert.strictEqual(apiRequests[0].timeout, 4500);
+    });
+
+    it("subtracts a 60s safety buffer from expiresAt and refreshes proactively", async function () {
+      let tokenNum = 0;
+      const client = new HelpScoutClient({ clientId: "id", clientSecret: "s" });
+      axios.defaults.adapter = async (config) => {
+        tokenNum += 1;
+        return createMockResponse(config, {
+          access_token: `tok-${tokenNum}`,
+          refresh_token: `ref-${tokenNum}`,
+          token_type: "bearer",
+          expires_in: tokenNum === 1 ? 7200 : 30,
+        });
+      };
+
+      const before = Date.now();
+      await client.authenticate();
+      const after = Date.now();
+
+      // 7200s - 60s = 7140s = 7140000ms
+      assert.ok(client.apiTokens.expiresAt >= before + 7140000);
+      assert.ok(client.apiTokens.expiresAt <= after + 7140000);
+
+      // Force token into the buffered window and verify proactive refresh
+      client.apiTokens.expiresAt = Date.now() - 1;
+      await client.authenticate();
+      assert.strictEqual(tokenNum, 2);
+      // 30s token is already inside the 60s safety buffer, so next call refreshes again
+      assert.ok(client.apiTokens.expiresAt <= Date.now());
+      await client.authenticate();
+      assert.strictEqual(tokenNum, 3);
     });
 
     it("normalizes custom baseUrl and derives baseUrlV3", function () {
@@ -995,13 +1048,128 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
       await assert.rejects(
         () => client.list("conversations"),
-        (err) => err.response && err.response.status === 401
+        (err) =>
+          err instanceof HelpScoutApiError &&
+          err.status === 401 &&
+          err.response &&
+          err.response.status === 401
       );
       assert.strictEqual(authRequests.length, 2);
       assert.strictEqual(apiRequests.length, 2);
     });
 
-    it("retries on 429 rate limit responses", async function () {
+    it("deduplicates concurrent cold-start authenticate() calls via single-flight promise", async function () {
+      let authCalls = 0;
+      const client = new HelpScoutClient({ clientId: "id", clientSecret: "s" });
+      axios.defaults.adapter = async (config) => {
+        authCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return createMockResponse(config, {
+          access_token: `shared-token-${authCalls}`,
+          refresh_token: "ref",
+          token_type: "bearer",
+          expires_in: 7200,
+        });
+      };
+
+      await Promise.all([
+        client.authenticate(),
+        client.authenticate(),
+        client.authenticate(),
+      ]);
+
+      assert.strictEqual(authCalls, 1);
+      assert.strictEqual(client.apiTokens.accessToken, "shared-token-1");
+    });
+
+    it("deduplicates parallel 401 refreshes and does not wipe a freshly refreshed token", async function () {
+      let authCalls = 0;
+      let releaseDelayed401;
+      const delayed401Gate = new Promise((resolve) => {
+        releaseDelayed401 = resolve;
+      });
+
+      const client = new HelpScoutClient({ clientId: "id", clientSecret: "s" });
+      axios.defaults.adapter = async (config) => {
+        authCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return createMockResponse(config, {
+          access_token: `token-${authCalls}`,
+          refresh_token: "ref",
+          token_type: "bearer",
+          expires_in: 7200,
+        });
+      };
+
+      client.httpClient.defaults.adapter = async (config) => {
+        const authHeader = config.headers.Authorization;
+        // Simulate all 3 requests failing on token-1, with request #3 failing
+        // slightly later (after token-2 has already been stored).
+        if (authHeader === "Bearer token-1") {
+          if (config.url.endsWith("/3")) {
+            await delayed401Gate;
+          }
+          throw createAxiosHttpError(config, 401, { message: "Expired" });
+        }
+        // Token-2 is ready; release the straggling 401 from token-1.
+        releaseDelayed401();
+        return createMockResponse(config, {
+          id: Number(config.url.split("/").pop()),
+          token: authHeader,
+        });
+      };
+
+      await client.authenticate();
+      assert.strictEqual(authCalls, 1);
+
+      const results = await Promise.all([
+        client.get("conversations", 1),
+        client.get("conversations", 2),
+        client.get("conversations", 3),
+      ]);
+
+      assert.strictEqual(authCalls, 2);
+      assert.deepStrictEqual(results, [
+        { id: 1, token: "Bearer token-2" },
+        { id: 2, token: "Bearer token-2" },
+        { id: 3, token: "Bearer token-2" },
+      ]);
+    });
+
+    it("clears in-flight auth promise after failure so subsequent authenticate() retries", async function () {
+      let authCalls = 0;
+      const client = new HelpScoutClient({ clientId: "id", clientSecret: "s" });
+      axios.defaults.adapter = async (config) => {
+        authCalls += 1;
+        if (authCalls === 1) {
+          throw createAxiosHttpError(config, 401, {
+            error: "invalid_client",
+            error_description: "Bad credentials",
+          });
+        }
+        return createMockResponse(config, {
+          access_token: "recovered-token",
+          refresh_token: "ref",
+          token_type: "bearer",
+          expires_in: 7200,
+        });
+      };
+
+      await assert.rejects(
+        () => client.authenticate(),
+        (err) =>
+          err instanceof HelpScoutApiError &&
+          err.status === 401 &&
+          err.message === "Bad credentials" &&
+          !JSON.stringify(err).includes("client_secret")
+      );
+
+      await client.authenticate();
+      assert.strictEqual(authCalls, 2);
+      assert.strictEqual(client.apiTokens.accessToken, "recovered-token");
+    });
+
+    it("retries on 429 rate limit responses (numeric and HTTP-date Retry-After)", async function () {
       let attempt = 0;
       const { client, apiRequests } = setupMockClient(
         async (_req, config) => {
@@ -1014,17 +1182,283 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
               { "x-ratelimit-retry-after": "0.01" }
             );
           }
+          if (attempt === 2) {
+            const pastOrSoonDate = new Date(Date.now() + 20).toUTCString();
+            throw createAxiosHttpError(
+              config,
+              429,
+              { message: "Too Many Requests" },
+              { "Retry-After": pastOrSoonDate }
+            );
+          }
           return createMockResponse(config, {
             _embedded: { customers: [{ id: 88 }] },
             _links: {},
           });
         },
-        { rateLimit: 5 }
+        { rateLimit: 5, maxRetries: 3 }
       );
 
       const items = await client.list("customers");
       assert.deepStrictEqual(items, [{ id: 88 }]);
+      assert.strictEqual(apiRequests.length, 3);
+    });
+
+    it("retries on 5xx responses with bounded exponential backoff and throws HelpScoutApiError when exhausted", async function () {
+      let attempt = 0;
+      const { client, apiRequests } = setupMockClient(
+        async (_req, config) => {
+          attempt += 1;
+          if (attempt <= 2) {
+            throw createAxiosHttpError(config, 503, {
+              logRef: "srv-503",
+              message: "Service Unavailable",
+            });
+          }
+          return createMockResponse(config, {
+            _embedded: { customers: [{ id: 1 }] },
+            _links: {},
+          });
+        },
+        { rateLimit: 5, maxRetries: 2 }
+      );
+
+      const recovered = await client.list("customers");
+      assert.deepStrictEqual(recovered, [{ id: 1 }]);
+      assert.strictEqual(apiRequests.length, 3);
+
+      // Exhaust maxRetries
+      const { client: failingClient, apiRequests: failingReqs } =
+        setupMockClient(
+          async (_req, config) => {
+            throw createAxiosHttpError(config, 502, "<html>Bad Gateway</html>");
+          },
+          { rateLimit: 2, maxRetries: 2 }
+        );
+
+      await assert.rejects(
+        () => failingClient.list("customers"),
+        (err) =>
+          err instanceof HelpScoutApiError &&
+          err.status === 502 &&
+          !err.message.includes("<html>")
+      );
+      assert.strictEqual(failingReqs.length, 3);
+    });
+
+    it("retries on transient network errors (ECONNRESET, ETIMEDOUT) up to maxRetries", async function () {
+      let attempt = 0;
+      const { client, apiRequests } = setupMockClient(
+        async (_req, config) => {
+          attempt += 1;
+          if (attempt === 1) {
+            throw new axios.AxiosError("socket hang up", "ECONNRESET", config);
+          }
+          if (attempt === 2) {
+            throw new axios.AxiosError("connect ETIMEDOUT", "ETIMEDOUT", config);
+          }
+          return createMockResponse(config, { id: 77 });
+        },
+        { rateLimit: 2, maxRetries: 2 }
+      );
+
+      const convo = await client.get("conversations", 77);
+      assert.deepStrictEqual(convo, { id: 77 });
+      assert.strictEqual(apiRequests.length, 3);
+
+      // Exhaust retries on persistent ECONNRESET
+      const { client: brokenClient, apiRequests: brokenReqs } = setupMockClient(
+        async (_req, config) => {
+          throw new axios.AxiosError("socket hang up", "ECONNRESET", config);
+        },
+        { rateLimit: 1, maxRetries: 1 }
+      );
+
+      await assert.rejects(
+        () => brokenClient.get("conversations", 77),
+        (err) => err.code === "ECONNRESET" && !(err instanceof HelpScoutApiError)
+      );
+      assert.strictEqual(brokenReqs.length, 2);
+    });
+
+    it("wraps HTTP errors in PII-safe HelpScoutApiError stripping rejectedValue", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) => {
+        throw createAxiosHttpError(config, 400, {
+          logRef: "64bb72b4-0a92-11e8-ba89-0ed5f89f718b",
+          message: "Bad request",
+          _embedded: {
+            errors: [
+              {
+                path: "email",
+                message: "must be a valid email address",
+                rejectedValue: "sensitive.customer@private-domain.com",
+                source: "JSON",
+                _links: { about: { href: "https://developer.helpscout.com" } },
+              },
+              {
+                path: "subject",
+                message: "may not be empty",
+              },
+            ],
+          },
+        });
+      });
+
+      let caught;
+      try {
+        await client.create("customers", { email: "sensitive.customer@private-domain.com" });
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.ok(caught instanceof HelpScoutApiError);
+      assert.ok(caught instanceof Error);
+      assert.strictEqual(axios.isAxiosError(caught), false);
+      assert.strictEqual(caught.name, "HelpScoutApiError");
+      assert.strictEqual(caught.status, 400);
+      assert.strictEqual(caught.message, "Bad request");
+      assert.strictEqual(caught.logRef, "64bb72b4-0a92-11e8-ba89-0ed5f89f718b");
+      assert.deepStrictEqual(caught._embedded.errors, [
+        { path: "email", message: "must be a valid email address" },
+        { path: "subject", message: "may not be empty" },
+      ]);
+
+      // response and cause are accessible yet non-enumerable & PII-safe by default
+      assert.strictEqual(caught.response.status, 400);
+      assert.deepStrictEqual(caught.response.data._embedded.errors, [
+        { path: "email", message: "must be a valid email address" },
+        { path: "subject", message: "may not be empty" },
+      ]);
+      assert.ok(caught.cause instanceof Error);
+      assert.strictEqual(axios.isAxiosError(caught.cause), false);
+      assert.strictEqual(caught.cause.code, axios.AxiosError.ERR_BAD_RESPONSE);
+      assert.ok(!Object.keys(caught).includes("response"));
+      assert.ok(!Object.keys(caught).includes("cause"));
+
+      // Neither JSON.stringify nor util.inspect (traversing err.cause) leaks PII or tokens
+      const serialized = JSON.stringify(caught);
+      const inspected = util.inspect(caught, { showHidden: true, depth: 5 });
+      for (const output of [serialized, inspected]) {
+        assert.ok(!output.includes("sensitive.customer@private-domain.com"));
+        assert.ok(!output.includes("rejectedValue"));
+        assert.ok(!output.includes("mock-token-1"));
+        assert.ok(!output.includes("test-client-secret"));
+      }
+      // 400 must not be retried
+      assert.strictEqual(apiRequests.length, 1);
+    });
+
+    it("preserves raw error details and AxiosError cause when includeErrorDetails: true", async function () {
+      const { client } = setupMockClient(
+        async (_req, config) => {
+          throw createAxiosHttpError(config, 400, {
+            logRef: "debug-log-ref",
+            message: "Bad request",
+            _embedded: {
+              errors: [
+                {
+                  path: "email",
+                  message: "must be a valid email address",
+                  rejectedValue: "bad-email@",
+                  source: "JSON",
+                },
+              ],
+            },
+          });
+        },
+        { includeErrorDetails: true }
+      );
+
+      let caught;
+      try {
+        await client.create("customers", { email: "bad-email@" });
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.ok(caught instanceof HelpScoutApiError);
+      assert.strictEqual(caught.status, 400);
+      assert.strictEqual(caught.logRef, "debug-log-ref");
+      assert.deepStrictEqual(caught._embedded.errors, [
+        {
+          path: "email",
+          message: "must be a valid email address",
+          rejectedValue: "bad-email@",
+          source: "JSON",
+        },
+      ]);
+      assert.strictEqual(
+        caught.response.data._embedded.errors[0].rejectedValue,
+        "bad-email@"
+      );
+      assert.strictEqual(axios.isAxiosError(caught.cause), true);
+      assert.strictEqual(caught.cause.response.status, 400);
+      assert.ok(!Object.keys(caught).includes("response"));
+      assert.ok(!Object.keys(caught).includes("cause"));
+    });
+
+    it("follows same-origin 301 Moved Permanently redirects for get('conversations', oldId)", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.url === "https://api.helpscout.net/v3/conversations/111") {
+          throw createAxiosHttpError(
+            config,
+            301,
+            {},
+            { Location: "https://api.helpscout.net/v3/conversations/222" }
+          );
+        }
+        if (req.url === "https://api.helpscout.net/v3/conversations/222") {
+          return createMockResponse(config, {
+            id: 222,
+            subject: "Merged target conversation",
+          });
+        }
+        if (req.url === "https://api.helpscout.net/v3/conversations/333") {
+          throw createAxiosHttpError(
+            config,
+            301,
+            {},
+            { location: "/v3/conversations/222" }
+          );
+        }
+        if (req.url === "https://api.helpscout.net/v3/conversations/444") {
+          throw createAxiosHttpError(
+            config,
+            301,
+            {},
+            { location: "https://evil.example.com/v3/conversations/222" }
+          );
+        }
+        return createMockResponse(config, {});
+      });
+
+      const merged = await client.get("conversations", 111);
+      assert.deepStrictEqual(merged, {
+        id: 222,
+        subject: "Merged target conversation",
+      });
       assert.strictEqual(apiRequests.length, 2);
+      assert.strictEqual(
+        apiRequests[1].url,
+        "https://api.helpscout.net/v3/conversations/222"
+      );
+      assert.strictEqual(
+        apiRequests[1].headers.Authorization,
+        "Bearer mock-token-1"
+      );
+
+      // Relative Location header also works
+      const mergedRelative = await client.get("conversations", 333);
+      assert.strictEqual(mergedRelative.id, 222);
+
+      // Cross-origin 301 redirect is NOT followed (never leaks Bearer token)
+      await assert.rejects(
+        () => client.get("conversations", 444),
+        (err) => err instanceof HelpScoutApiError && err.status === 301
+      );
+      assert.ok(
+        !apiRequests.some((r) => r.url.includes("evil.example.com"))
+      );
     });
   });
 });

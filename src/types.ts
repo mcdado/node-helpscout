@@ -9,12 +9,24 @@ export interface ClientOptions {
   baseUrl: string;
   baseUrlV3: string;
   rateLimit: number;
+  /** Request timeout in milliseconds applied to API and OAuth2 requests. */
+  timeout: number;
+  /** Maximum retry attempts for 429 rate limits, 5xx responses, and transient network errors. */
+  maxRetries: number;
+  /** When true, preserves raw error details (rejectedValue, source, raw response data, and AxiosError cause) for debugging. Defaults to false (PII-safe). */
+  includeErrorDetails: boolean;
 }
 
 export interface OptionsParams {
   baseUrl?: string;
   baseUrlV3?: string;
   rateLimit?: number;
+  /** Request timeout in milliseconds applied to API and OAuth2 requests (default: 30000). */
+  timeout?: number;
+  /** Maximum retry attempts for 429 rate limits, 5xx responses, and transient network errors (default: 3). */
+  maxRetries?: number;
+  /** Opt in to preserving raw Help Scout error details (rejectedValue, source, raw response data, and AxiosError cause) for debugging (default: false). */
+  includeErrorDetails?: boolean;
 }
 
 export interface ApiAuthTokenResponse {
@@ -174,4 +186,20 @@ export interface PaginationOptions {
   maxPages?: number;
   /** Optional delay in milliseconds between consecutive page requests. */
   delayMs?: number;
+}
+
+export interface HelpScoutApiErrorDetail {
+  path?: string;
+  message?: string;
+  /** Preserved only when `includeErrorDetails: true` is configured on the client. */
+  rejectedValue?: any;
+  /** Preserved only when `includeErrorDetails: true` is configured on the client. */
+  source?: string;
+}
+
+export interface HelpScoutApiErrorResponse {
+  status: number;
+  statusText: string;
+  headers: any;
+  data: any;
 }
