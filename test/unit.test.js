@@ -990,6 +990,293 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.deepStrictEqual(items, [{ id: 1 }]);
       assert.strictEqual(apiRequests.length, 1);
     });
+
+    it("steps uniformly through cursor-based and page-based pages via fetchNextPage()", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.url.includes("/threads")) {
+          if (req.url.includes("page=2")) {
+            return createMockResponse(config, {
+              _embedded: { threads: [{ id: 202 }] },
+              _links: {
+                self: {
+                  href: "https://api.helpscout.net/v3/conversations/10/threads?page=2",
+                },
+              },
+              page: { size: 1, totalElements: 2, totalPages: 2, number: 2 },
+            });
+          }
+          return createMockResponse(config, {
+            _embedded: { threads: [{ id: 201 }] },
+            _links: {
+              self: {
+                href: "https://api.helpscout.net/v3/conversations/10/threads?page=1",
+              },
+              next: {
+                href: "https://api.helpscout.net/v3/conversations/10/threads?page=2",
+              },
+            },
+            page: { size: 1, totalElements: 2, totalPages: 2, number: 1 },
+          });
+        }
+
+        if (req.url.includes("/conversations/search")) {
+          if (req.url.includes("cursor=s2")) {
+            return createMockResponse(config, {
+              _embedded: { conversations: [{ id: 902 }] },
+              _links: {},
+            });
+          }
+          return createMockResponse(config, {
+            _embedded: { conversations: [{ id: 901 }] },
+            _links: {
+              next: {
+                href: "https://api.helpscout.net/v3/conversations/search?query=tag%3Avip&cursor=s2",
+              },
+            },
+          });
+        }
+
+        return createMockResponse(config, { _embedded: {}, _links: {} });
+      });
+
+      // Page-based endpoint (List Threads v3)
+      const threadPage1 = await client.listPage(
+        "threads",
+        undefined,
+        "conversations",
+        10
+      );
+      assert.strictEqual(threadPage1.nextCursor, undefined);
+      assert.strictEqual(threadPage1.hasMore, true);
+      assert.deepStrictEqual(threadPage1.items, [{ id: 201 }]);
+
+      const threadPage2 = await client.fetchNextPage(threadPage1);
+      assert.ok(threadPage2);
+      assert.deepStrictEqual(threadPage2.items, [{ id: 202 }]);
+      assert.strictEqual(threadPage2.hasMore, false);
+
+      const threadPage3 = await client.fetchNextPage(threadPage2);
+      assert.strictEqual(threadPage3, null);
+
+      // Cursor-based search endpoint, including plain deserialized page object
+      const searchPage1 = await client.searchPage("conversations", "tag:vip");
+      const plainCopy = JSON.parse(JSON.stringify(searchPage1));
+      const searchPage2 = await client.fetchNextPage(plainCopy);
+      assert.ok(searchPage2);
+      assert.deepStrictEqual(searchPage2.items, [{ id: 902 }]);
+      assert.strictEqual(searchPage2.hasMore, false);
+      assert.strictEqual(await client.fetchNextPage(searchPage2), null);
+      assert.strictEqual(apiRequests.length, 4);
+    });
+  });
+
+  describe("Helpers & Custom Requests", function () {
+    it("getAttachmentData() fetches base64 data from /v2/conversations/{id}/attachments/{attachmentId}/data", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.url.endsWith("/attachments/222/data")) {
+          return createMockResponse(config, { data: "ZmlsZQ==" });
+        }
+        if (req.url.endsWith("/attachments/223/data")) {
+          return createMockResponse(config, { data: "" });
+        }
+        return createMockResponse(config, {});
+      });
+
+      const data = await client.getAttachmentData(111, 222);
+      assert.strictEqual(data, "ZmlsZQ==");
+      assert.strictEqual(
+        apiRequests[0].url,
+        "https://api.helpscout.net/v2/conversations/111/attachments/222/data"
+      );
+
+      const emptyData = await client.getAttachmentData(111, 223);
+      assert.strictEqual(emptyData, "");
+
+      await assert.rejects(
+        () => client.getAttachmentData(111, 224),
+        /invalid attachment data response/
+      );
+      await assert.rejects(
+        () => client.getAttachmentData("", 222),
+        /valid conversationId/
+      );
+      await assert.rejects(
+        () => client.getAttachmentData(111, ""),
+        /valid attachmentId/
+      );
+    });
+
+    it("addNoteToConversation() forwards optional note fields alongside text", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {}, 201, { "resource-id": "701" })
+      );
+
+      await client.addNoteToConversation(55, "Simple note");
+      await client.addNoteToConversation(55, "Detailed note", {
+        user: 9001,
+        status: "pending",
+        imported: true,
+        createdAt: "2026-01-01T00:00:00Z",
+        attachments: [
+          { fileName: "note.txt", mimeType: "text/plain", data: "aGk=" },
+        ],
+        ignoredUndefined: undefined,
+      });
+
+      assert.strictEqual(
+        apiRequests[0].url,
+        "https://api.helpscout.net/v2/conversations/55/notes"
+      );
+      assert.deepStrictEqual(apiRequests[0].data, { text: "Simple note" });
+
+      assert.strictEqual(
+        apiRequests[1].url,
+        "https://api.helpscout.net/v2/conversations/55/notes"
+      );
+      assert.deepStrictEqual(apiRequests[1].data, {
+        text: "Detailed note",
+        user: 9001,
+        status: "pending",
+        imported: true,
+        createdAt: "2026-01-01T00:00:00Z",
+        attachments: [
+          { fileName: "note.txt", mimeType: "text/plain", data: "aGk=" },
+        ],
+      });
+    });
+
+    it("addReplyToConversation() posts to /v2/conversations/{id}/reply", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {}, 201, { "resource-id": "801" })
+      );
+
+      const payload = {
+        text: "Hello customer!",
+        customer: { id: 42 },
+        user: 9001,
+        draft: true,
+        status: "active",
+        cc: ["cc@example.com"],
+        bcc: ["bcc@example.com"],
+        attachments: [
+          { fileName: "reply.pdf", mimeType: "application/pdf", data: "JVBERi0=" },
+        ],
+      };
+
+      const resourceId = await client.addReplyToConversation(55, payload);
+      assert.strictEqual(resourceId, "801");
+      assert.strictEqual(apiRequests[0].method, "POST");
+      assert.strictEqual(
+        apiRequests[0].url,
+        "https://api.helpscout.net/v2/conversations/55/reply"
+      );
+      assert.deepStrictEqual(apiRequests[0].data, payload);
+    });
+
+    it("getConversationByNumber() enforces exact numeric match and returns null if absent", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.params?.number === 1042) {
+          return createMockResponse(config, {
+            _embedded: {
+              conversations: [
+                { id: 1, number: 10420 },
+                { id: 2, number: 1042, subject: "Exact match" },
+              ],
+            },
+            _links: {},
+          });
+        }
+        return createMockResponse(config, {
+          _embedded: {
+            conversations: [{ id: 3, number: 9999 }],
+          },
+          _links: {},
+        });
+      });
+
+      const found = await client.getConversationByNumber("1042", {
+        embed: "threads",
+      });
+      assert.deepStrictEqual(found, {
+        id: 2,
+        number: 1042,
+        subject: "Exact match",
+      });
+      assert.strictEqual(
+        apiRequests[0].url,
+        "https://api.helpscout.net/v3/conversations"
+      );
+      assert.deepStrictEqual(apiRequests[0].params, {
+        status: "all",
+        embed: "threads",
+        number: 1042,
+      });
+
+      const missing = await client.getConversationByNumber(1234);
+      assert.strictEqual(missing, null);
+
+      await assert.rejects(
+        () => client.getConversationByNumber("not-a-number"),
+        /Invalid conversation number/
+      );
+      await assert.rejects(
+        () => client.getConversationByNumber(""),
+        /Invalid conversation number/
+      );
+    });
+
+    it("sendApiRequest() supports optional version, baseUrl, and timeout overrides", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { ok: true })
+      );
+
+      await client.sendApiRequest(
+        "GET",
+        "conversations/123",
+        undefined,
+        { embed: "threads" },
+        { version: "v3", timeout: 1500 }
+      );
+      await client.sendApiRequest(
+        "GET",
+        "/mailboxes",
+        undefined,
+        undefined,
+        { version: "v2" }
+      );
+      await client.sendApiRequest(
+        "GET",
+        "custom/endpoint",
+        undefined,
+        undefined,
+        { baseUrl: "https://custom.example.com/api" }
+      );
+      await client.sendApiRequest(
+        "GET",
+        "https://api.helpscout.net/v3/conversations/999",
+        undefined,
+        undefined,
+        { version: "v2" }
+      );
+
+      assert.strictEqual(
+        apiRequests[0].url,
+        "https://api.helpscout.net/v3/conversations/123"
+      );
+      assert.strictEqual(apiRequests[0].timeout, 1500);
+      assert.strictEqual(
+        apiRequests[1].url,
+        "https://api.helpscout.net/v2/mailboxes"
+      );
+      assert.strictEqual(
+        apiRequests[2].url,
+        "https://custom.example.com/api/custom/endpoint"
+      );
+      assert.strictEqual(
+        apiRequests[3].url,
+        "https://api.helpscout.net/v3/conversations/999"
+      );
+    });
   });
 
   describe("Authentication & Retry Handling", function () {

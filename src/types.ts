@@ -1,5 +1,7 @@
 export type HttpMethod = "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
 
+export type ApiVersion = "v2" | "v3";
+
 export interface ApiCredentials {
   clientId: string;
   clientSecret: string;
@@ -27,6 +29,15 @@ export interface OptionsParams {
   maxRetries?: number;
   /** Opt in to preserving raw Help Scout error details (rejectedValue, source, raw response data, and AxiosError cause) for debugging (default: false). */
   includeErrorDetails?: boolean;
+}
+
+export interface ApiRequestOptions {
+  /** Target API version for relative URLs ("v2" uses options.baseUrl, "v3" uses options.baseUrlV3). */
+  version?: ApiVersion;
+  /** Explicit base URL override for relative URLs. Takes precedence over version. */
+  baseUrl?: string;
+  /** Optional per-request timeout override in milliseconds. */
+  timeout?: number;
 }
 
 export interface ApiAuthTokenResponse {
@@ -57,6 +68,14 @@ export type ConversationStatus =
   | "spam"
   | "open"
   | "all";
+
+export type ThreadStatus =
+  | "active"
+  | "closed"
+  | "inbox_predefined"
+  | "open"
+  | "pending"
+  | "spam";
 
 export type ConversationSortField =
   | "createdAt"
@@ -186,6 +205,43 @@ export interface PaginationOptions {
   maxPages?: number;
   /** Optional delay in milliseconds between consecutive page requests. */
   delayMs?: number;
+}
+
+export interface ThreadAttachment {
+  fileName: string;
+  mimeType: string;
+  /** Base64-encoded file content. */
+  data: string;
+}
+
+export interface AddNoteOptions {
+  user?: number;
+  attachments?: ThreadAttachment[];
+  imported?: boolean;
+  createdAt?: string;
+  status?: ThreadStatus;
+  [key: string]: any;
+}
+
+export interface ReplyCustomer {
+  id?: number;
+  email?: string;
+  [key: string]: any;
+}
+
+export interface ReplyPayload {
+  text: string;
+  customer: ReplyCustomer;
+  user?: number;
+  draft?: boolean;
+  imported?: boolean;
+  createdAt?: string;
+  status?: ThreadStatus;
+  assignTo?: number;
+  cc?: string[];
+  bcc?: string[];
+  attachments?: ThreadAttachment[];
+  [key: string]: any;
 }
 
 export interface HelpScoutApiErrorDetail {

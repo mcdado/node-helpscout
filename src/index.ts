@@ -17,6 +17,8 @@ const MAX_REDIRECTS = 5;
 const TOKEN_EXPIRY_BUFFER_MS = 60000;
 const MAX_SEARCH_QUERY_LENGTH = 500;
 
+const EMBEDDED_KEY_SYMBOL = Symbol("helpScoutEmbeddedKey");
+
 const V3_LIST_RESOURCES = new Set([
   "customers",
   "customers/search",
@@ -89,6 +91,28 @@ function getLastSegment(path: string): string {
 
 function resolveUrl(href: string, baseUrl: string): string {
   return new URL(href, baseUrl).toString();
+}
+
+function inferEmbeddedKeyFromUrl(url: string, baseUrl: string): string {
+  try {
+    const parsed = new URL(url, baseUrl);
+    const pathname = normalizeSegment(parsed.pathname);
+    if (
+      pathname.endsWith("/conversations/search") ||
+      pathname === "conversations/search"
+    ) {
+      return "conversations";
+    }
+    if (
+      pathname.endsWith("/customers/search") ||
+      pathname === "customers/search"
+    ) {
+      return "customers";
+    }
+    return getLastSegment(pathname);
+  } catch {
+    return getLastSegment(normalizeSegment(url.split("?")[0]));
+  }
 }
 
 function extractCursorFromUrl(
@@ -687,6 +711,13 @@ class HelpScoutClient {
       result.page = data.page;
     }
 
+    Object.defineProperty(result, EMBEDDED_KEY_SYMBOL, {
+      value: embeddedKey,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    });
+
     return result;
   }
 
@@ -763,11 +794,33 @@ class HelpScoutClient {
     method: HelpScoutClient.HttpMethod,
     url: string,
     data: any = undefined,
-    params?: Record<string, any> | URLSearchParams
+    params?: Record<string, any> | URLSearchParams,
+    requestOptions?: HelpScoutClient.ApiRequestOptions
   ): Promise<any> {
     await this.authenticate();
 
-    const res = await this.httpClient({ url, method, data, params });
+    let targetUrl = url;
+    const isAbsolute = /^https?:\/\//i.test(url);
+    if (!isAbsolute && (requestOptions?.baseUrl || requestOptions?.version)) {
+      const resolvedBaseUrl = requestOptions.baseUrl
+        ? normalizeBaseUrl(requestOptions.baseUrl)
+        : requestOptions.version === "v3"
+          ? this.options.baseUrlV3
+          : this.options.baseUrl;
+      targetUrl = resolvedBaseUrl + url.replace(/^\/+/, "");
+    }
+
+    const requestConfig: Record<string, any> = {
+      url: targetUrl,
+      method,
+      data,
+      params,
+    };
+    if (requestOptions?.timeout !== undefined) {
+      requestConfig.timeout = requestOptions.timeout;
+    }
+
+    const res = await this.httpClient(requestConfig);
 
     return res;
   }
@@ -912,6 +965,23 @@ class HelpScoutClient {
       params,
       options
     );
+  }
+
+  async fetchNextPage<T = any>(
+    prevPage: HelpScoutClient.PaginatedResponse<T>,
+    embeddedKey?: string
+  ): Promise<HelpScoutClient.PaginatedResponse<T> | null> {
+    if (!prevPage || !prevPage.hasMore || !prevPage.nextUrl) {
+      return null;
+    }
+
+    const nextUrl = resolveUrl(prevPage.nextUrl, this.options.baseUrl);
+    const resolvedEmbeddedKey =
+      embeddedKey ??
+      (prevPage as any)[EMBEDDED_KEY_SYMBOL] ??
+      inferEmbeddedKeyFromUrl(nextUrl, this.options.baseUrl);
+
+    return await this.#fetchPage<T>(nextUrl, resolvedEmbeddedKey);
   }
 
   async searchPage<T = any>(
@@ -1096,30 +1166,124 @@ class HelpScoutClient {
     );
   }
 
+  async getAttachmentData(
+    conversationId: string | number,
+    attachmentId: string | number
+  ): Promise<string> {
+    if (
+      conversationId === undefined ||
+      conversationId === null ||
+      String(conversationId).trim() === ""
+    ) {
+      throw new Error("A valid conversationId is required");
+    }
+    if (
+      attachmentId === undefined ||
+      attachmentId === null ||
+      String(attachmentId).trim() === ""
+    ) {
+      throw new Error("A valid attachmentId is required");
+    }
+
+    const res = await this.sendApiRequest(
+      "GET",
+      `${this.options.baseUrl}conversations/${conversationId}/attachments/${attachmentId}/data`
+    );
+
+    if (typeof res.data?.data !== "string") {
+      throw new Error(
+        "HelpScout API returned an invalid attachment data response"
+      );
+    }
+
+    return res.data.data;
+  }
+
   async addNoteToConversation(
     conversationId: string | number,
-    text: string
+    text: string,
+    options?: HelpScoutClient.AddNoteOptions
   ): Promise<any> {
+    const payload: Record<string, any> = { text };
+    if (options) {
+      const keys = Object.keys(options);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (key !== "text" && options[key] !== undefined) {
+          payload[key] = options[key];
+        }
+      }
+    }
+
     return await this.create(
       "notes",
-      { text },
+      payload,
       "conversations",
       conversationId
     );
+  }
+
+  async addReplyToConversation(
+    conversationId: string | number,
+    payload: HelpScoutClient.ReplyPayload
+  ): Promise<any> {
+    return await this.create(
+      "reply",
+      payload,
+      "conversations",
+      conversationId
+    );
+  }
+
+  async getConversationByNumber<T = any>(
+    number: number | string,
+    queryParams?: Omit<HelpScoutClient.ListConversationsParams, "number">
+  ): Promise<T | null> {
+    const trimmed = typeof number === "string" ? number.trim() : number;
+    const targetNumber = Number(trimmed);
+    if (
+      trimmed === "" ||
+      !Number.isInteger(targetNumber) ||
+      targetNumber <= 0
+    ) {
+      throw new Error(`Invalid conversation number: "${number}"`);
+    }
+
+    const params: HelpScoutClient.ListConversationsParams = Object.assign(
+      { status: "all" as const },
+      queryParams,
+      { number: targetNumber }
+    );
+
+    const conversations = await this.list<T, "conversations">(
+      "conversations",
+      params
+    );
+    for (let i = 0; i < conversations.length; i++) {
+      const conversation: any = conversations[i];
+      if (Number(conversation?.number) === targetNumber) {
+        return conversation;
+      }
+    }
+
+    return null;
   }
 }
 
 namespace HelpScoutClient {
   export type HttpMethod = Types.HttpMethod;
+  export type ApiVersion = Types.ApiVersion;
   export type ApiCredentials = Types.ApiCredentials;
   export type ClientOptions = Types.ClientOptions;
   export type OptionsParams = Types.OptionsParams;
+  export type ApiRequestOptions = Types.ApiRequestOptions;
   export type ApiAuthTokenResponse = Types.ApiAuthTokenResponse;
   export type ApiAuthTokens = Types.ApiAuthTokens;
   export type AccessToken = Types.AccessToken;
   export type SuccessCallback<T> = Types.SuccessCallback<T>;
   export type SearchResource = Types.SearchResource;
   export type ConversationStatus = Types.ConversationStatus;
+  export type ThreadStatus = Types.ThreadStatus;
   export type ConversationSortField = Types.ConversationSortField;
   export type SortOrder = Types.SortOrder;
   export type ListConversationsParams = Types.ListConversationsParams;
@@ -1136,6 +1300,10 @@ namespace HelpScoutClient {
   export type PageMetadata = Types.PageMetadata;
   export type PaginatedResponse<T = any> = Types.PaginatedResponse<T>;
   export type PaginationOptions = Types.PaginationOptions;
+  export type ThreadAttachment = Types.ThreadAttachment;
+  export type AddNoteOptions = Types.AddNoteOptions;
+  export type ReplyCustomer = Types.ReplyCustomer;
+  export type ReplyPayload = Types.ReplyPayload;
   export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
   export type HelpScoutApiErrorResponse = Types.HelpScoutApiErrorResponse;
 }
@@ -1144,15 +1312,18 @@ export { HelpScoutApiError };
 
 export type {
   HttpMethod,
+  ApiVersion,
   ApiCredentials,
   ClientOptions,
   OptionsParams,
+  ApiRequestOptions,
   ApiAuthTokenResponse,
   ApiAuthTokens,
   AccessToken,
   SuccessCallback,
   SearchResource,
   ConversationStatus,
+  ThreadStatus,
   ConversationSortField,
   SortOrder,
   ListConversationsParams,
@@ -1168,6 +1339,10 @@ export type {
   PageMetadata,
   PaginatedResponse,
   PaginationOptions,
+  ThreadAttachment,
+  AddNoteOptions,
+  ReplyCustomer,
+  ReplyPayload,
   HelpScoutApiErrorDetail,
   HelpScoutApiErrorResponse,
 } from "./types";

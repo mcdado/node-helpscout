@@ -4,6 +4,7 @@ require("dotenv").config();
 const assert = require("assert");
 
 const HelpScoutClient = require("../dist/index").default;
+const { HelpScoutApiError } = require("../dist/index");
 
 const clientId = process.env.HELPSCOUT_CLIENT_ID;
 const clientSecret = process.env.HELPSCOUT_CLIENT_SECRET;
@@ -17,6 +18,8 @@ if (!clientId || !clientSecret) {
 let customerId;
 let existingCustomerFirstName;
 let conversationId;
+let existingConversationId;
+let existingConversationNumber;
 let mailboxId;
 
 const customer = {
@@ -88,6 +91,8 @@ describe("List", function () {
       status: "all",
     });
     conversationId = conversations[0].id;
+    existingConversationId = conversations[0].id;
+    existingConversationNumber = conversations[0].number;
 
     assert(
       conversations && Array.isArray(conversations) && conversations.length > 0,
@@ -176,7 +181,10 @@ describe("Create", function () {
   });
 
   it("Can Create a Note in a Conversation with Helper", async function () {
-    await instance.addNoteToConversation(conversationId, "Test Note");
+    await instance.addNoteToConversation(conversationId, "Test Note", {
+      imported: true,
+      status: "closed",
+    });
     // ensure this runs successfully, nothing returned
   });
 });
@@ -187,12 +195,39 @@ describe("Get", function () {
     assert(foundCustomer);
   });
 
-  it("Get Conversation (v3)", async function () {
+  it("Get Conversation (v3) and lookup via getConversationByNumber()", async function () {
     const foundConversation = await instance.get(
       "conversations",
       conversationId
     );
     assert(foundConversation);
+
+    const byNumber = await instance.getConversationByNumber(
+      existingConversationNumber
+    );
+    assert(byNumber);
+    assert.strictEqual(byNumber.id, existingConversationId);
+    assert.strictEqual(
+      Number(byNumber.number),
+      Number(existingConversationNumber)
+    );
+  });
+
+  it("Supports sendApiRequest() with { version: 'v3' } and wraps 404 in HelpScoutApiError", async function () {
+    const res = await instance.sendApiRequest(
+      "GET",
+      `conversations/${conversationId}`,
+      undefined,
+      undefined,
+      { version: "v3" }
+    );
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.data.id, Number(conversationId));
+
+    await assert.rejects(
+      () => instance.get("conversations", 999999999999),
+      (err) => err instanceof HelpScoutApiError && err.status === 404
+    );
   });
 
   it("List Conversation Threads (v3)", async function () {
