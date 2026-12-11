@@ -54,6 +54,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         url: config.url,
         params: config.params,
         data: config.data,
+        headers: config.headers,
       });
       tokenCount += 1;
       return createMockResponse(config, {
@@ -154,6 +155,11 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       await client.authenticate();
       assert.strictEqual(authRequests[0].params, undefined);
       assert.ok(!authRequests[0].url.includes("?"));
+      assert.ok(
+        String(authRequests[0].headers["Content-Type"]).startsWith(
+          "application/x-www-form-urlencoded"
+        )
+      );
       const body = new URLSearchParams(String(authRequests[0].data));
       assert.strictEqual(body.get("grant_type"), "client_credentials");
       assert.strictEqual(body.get("client_id"), "id");
@@ -162,7 +168,18 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
     it("rejects when the token endpoint returns an unusable response", async function () {
       const client = new HelpScoutClient({ clientId: "id", clientSecret: "s" });
-      const bodies = ["<html>Bad Gateway</html>", "", {}, { access_token: "t" }];
+      const bodies = [
+        "<html>Bad Gateway</html>",
+        "",
+        {},
+        { access_token: "t" },
+        { access_token: "t", expires_in: null },
+        { access_token: "t", expires_in: "" },
+        { access_token: "t", expires_in: 0 },
+        { access_token: "t", expires_in: -10 },
+        { access_token: "t", expires_in: true },
+        { access_token: "t", expires_in: false },
+      ];
       for (const body of bodies) {
         axios.defaults.adapter = async (config) =>
           createMockResponse(config, body);

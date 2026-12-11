@@ -187,11 +187,14 @@ class HelpScoutClient {
     });
 
     const tokenData = response.data;
-    const expiresIn = Number(tokenData?.expires_in);
+    const rawExpiresIn = tokenData?.expires_in;
+    const expiresIn = Number(rawExpiresIn);
     if (
       typeof tokenData?.access_token !== "string" ||
       tokenData.access_token === "" ||
-      !Number.isFinite(expiresIn)
+      typeof rawExpiresIn === "boolean" ||
+      !Number.isFinite(expiresIn) ||
+      expiresIn <= 0
     ) {
       throw new Error(
         "HelpScout API returned an invalid response from the OAuth2 token endpoint"
