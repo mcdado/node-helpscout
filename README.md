@@ -616,7 +616,7 @@ await client.sendApiRequest(method, url, data, params, requestOptions);
 
 **requestOptions:** Optional `{ version?: "v2" | "v3", timeout?: number }`
 
-> **Changed after 3.0.0-rc2:** `requestOptions.baseUrl` is no longer accepted and is rejected with
+> **Changed in 3.0.0-rc3** — `requestOptions.baseUrl` is no longer accepted and is rejected with
 > `UNSUPPORTED_PARAMETER`. Requests to an origin other than `baseUrl` / `baseUrlV3` now fail with
 > `FOREIGN_ORIGIN` instead of being sent with the Bearer token. Use `version` for the v2/v3 base
 > path, an absolute URL on the configured origin, or configure `baseUrl` / `baseUrlV3` in the
