@@ -34,8 +34,6 @@ export interface OptionsParams {
 export interface ApiRequestOptions {
   /** Target API version for relative URLs ("v2" uses options.baseUrl, "v3" uses options.baseUrlV3). */
   version?: ApiVersion;
-  /** Explicit base URL override for relative URLs. Takes precedence over version. */
-  baseUrl?: string;
   /** Optional per-request timeout override in milliseconds. */
   timeout?: number;
 }
@@ -252,7 +250,8 @@ export type HelpScoutValidationErrorCode =
   | "UNSUPPORTED_PARAMETER"
   | "INVALID_CONVERSATION_NUMBER"
   | "INVALID_RESOURCE_ID"
-  | "MISSING_CREDENTIALS";
+  | "MISSING_CREDENTIALS"
+  | "FOREIGN_ORIGIN";
 
 export interface HelpScoutApiErrorDetail {
   path?: string;
