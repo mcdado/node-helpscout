@@ -34,8 +34,12 @@ All API Methods are made available via a Help Scout _Client_. Once you create yo
 App Id and Secret provided to authenticate your API Calls.
 
 ```js
-const HelpScoutClient = require("node-helpscout").default;
-const { HelpScoutApiError } = require("node-helpscout");
+const {
+  default: HelpScoutClient,
+  HelpScoutApiError,
+  HelpScoutValidationError,
+  MAX_SEARCH_QUERY_LENGTH,
+} = require("node-helpscout");
 
 const client = new HelpScoutClient({
   clientId: process.env.HELPSCOUT_CLIENT_ID,
@@ -48,6 +52,9 @@ Or with TypeScript / ES modules:
 ```ts
 import HelpScoutClient, {
   HelpScoutApiError,
+  HelpScoutValidationError,
+  MAX_SEARCH_QUERY_LENGTH,
+  type HelpScoutValidationErrorCode,
   type PaginatedResponse,
   type ListConversationsParams,
 } from "node-helpscout";
@@ -76,7 +83,58 @@ const client = new HelpScoutClient(
 );
 ```
 
-## Error Handling (`HelpScoutApiError`)
+## Error Handling
+
+### Local validation (`HelpScoutValidationError`)
+
+The SDK checks request arguments before authentication and checks credentials before requesting a token.
+Local failures extend `Error` and have no HTTP status. Use `instanceof HelpScoutValidationError` and
+`err.code` (typed as `HelpScoutValidationErrorCode`) so your application can handle them without parsing messages.
+The SDK omits input values from these errors even with `includeErrorDetails: true`.
+
+| Code | `field` | When it occurs |
+| --- | --- | --- |
+| `QUERY_TOO_LONG` | `query` | A v3 search query exceeds `limit` (500). `actual` is the submitted string length. |
+| `EMPTY_QUERY` | `query` | A search helper received a blank, missing, or non-string query. |
+| `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
+| `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. |
+| `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
+| `INVALID_RESOURCE_ID` | `conversationId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. |
+| `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
+
+Use the exported limit to check the complete query before sending it. The SDK measures JavaScript
+string length before URL encoding. A query exactly at the limit is valid.
+
+```js
+/** Check a query assembled from one or more search terms. */
+function fitsSearchLimit(query) {
+  return query.length <= MAX_SEARCH_QUERY_LENGTH;
+}
+```
+
+In Express, register error middleware after your routes. This example maps invalid request arguments
+to HTTP 400 and upstream HTTP errors to 502. It passes missing server credentials, network failures,
+and unexpected errors to the application's next error handler.
+
+```js
+/** Handle errors passed to next(err) by the application's Help Scout routes. */
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+
+  if (err instanceof HelpScoutValidationError) {
+    if (err.code === "MISSING_CREDENTIALS") return next(err);
+    const { code, field, limit, actual } = err;
+    return res.status(400).json({ code, field, limit, actual });
+  }
+  if (err instanceof HelpScoutApiError) {
+    console.error("Help Scout HTTP error", err.status, err.logRef);
+    return res.status(502).json({ error: "Help Scout request failed" });
+  }
+  return next(err);
+});
+```
+
+### Help Scout HTTP responses (`HelpScoutApiError`)
 
 In v3.0.0+, Help Scout HTTP errors are wrapped in an exported `HelpScoutApiError` instead of leaking raw `AxiosError` objects:
 
@@ -94,6 +152,7 @@ try {
   if (err instanceof HelpScoutApiError) {
     console.error(err.status, err.message, err.logRef, err._embedded.errors);
   }
+  throw err;
 }
 ```
 

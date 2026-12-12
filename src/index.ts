@@ -3,7 +3,7 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from "axios";
-import { HelpScoutApiError } from "./errors";
+import { HelpScoutApiError, HelpScoutValidationError } from "./errors";
 import type * as Types from "./types";
 
 // Defaults
@@ -15,6 +15,8 @@ const DEFAULT_MAX_RETRIES = 3;
 const MAX_BACKOFF_MS = 30000;
 const MAX_REDIRECTS = 5;
 const TOKEN_EXPIRY_BUFFER_MS = 60000;
+
+/** Maximum v3 search query length in UTF-16 code units (`query.length`). */
 const MAX_SEARCH_QUERY_LENGTH = 500;
 
 const EMBEDDED_KEY_SYMBOL = Symbol("helpScoutEmbeddedKey");
@@ -205,6 +207,19 @@ function sleep(ms: number): Promise<void> {
     return Promise.resolve();
   }
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Apply the same length check to search helpers and direct list calls. */
+function validateSearchQueryLength(query: string): void {
+  if (query.length > MAX_SEARCH_QUERY_LENGTH) {
+    throw new HelpScoutValidationError({
+      code: "QUERY_TOO_LONG",
+      field: "query",
+      limit: MAX_SEARCH_QUERY_LENGTH,
+      actual: query.length,
+      message: `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${query.length} characters)`,
+    });
+  }
 }
 
 function describeRemovedV2Param(
@@ -446,10 +461,13 @@ class HelpScoutClient {
   }
 
   async #fetchAccessToken(): Promise<HelpScoutClient.ApiAuthTokens> {
-    if (!this.apiCredentials.clientId || !this.apiCredentials.clientSecret) {
-      throw new Error(
-        "Client ID and Client Secret are required to authenticate with HelpScout API"
-      );
+    if (!this.apiCredentials?.clientId || !this.apiCredentials.clientSecret) {
+      throw new HelpScoutValidationError({
+        code: "MISSING_CREDENTIALS",
+        field: this.apiCredentials?.clientId ? "clientSecret" : "clientId",
+        message:
+          "Client ID and Client Secret are required to authenticate with HelpScout API",
+      });
     }
 
     let response;
@@ -564,38 +582,31 @@ class HelpScoutClient {
       return;
     }
 
-    if (endpoint.v3ListResource !== undefined) {
-      const offending: string[] = [];
-      for (let i = 0; i < REMOVED_V2_LIST_PARAMS.length; i++) {
-        const param = REMOVED_V2_LIST_PARAMS[i];
-        const hasParam =
-          params instanceof URLSearchParams
-            ? params.has(param)
-            : Object.prototype.hasOwnProperty.call(params, param);
-        if (hasParam) {
-          offending.push(
-            describeRemovedV2Param(param, endpoint.v3ListResource)
-          );
-        }
-      }
+    const resource = endpoint.v3ListResource;
+    if (resource !== undefined) {
+      const offending = REMOVED_V2_LIST_PARAMS.filter((param) =>
+        params instanceof URLSearchParams
+          ? params.has(param)
+          : Object.prototype.hasOwnProperty.call(params, param)
+      );
 
       if (offending.length > 0) {
-        throw new Error(
-          `Removed v2 query parameter(s) are not supported on GET /v3/${endpoint.v3ListResource}: ${offending.join("; ")}`
+        const descriptions = offending.map((param) =>
+          describeRemovedV2Param(param, resource)
         );
+        throw new HelpScoutValidationError({
+          code: "UNSUPPORTED_PARAMETER",
+          field: offending[0],
+          message: `Removed v2 query parameter(s) are not supported on GET /v3/${resource}: ${descriptions.join("; ")}`,
+        });
       }
     }
 
     if (endpoint.isV3Search) {
       const queryValue =
         params instanceof URLSearchParams ? params.get("query") : params.query;
-      if (
-        typeof queryValue === "string" &&
-        queryValue.length > MAX_SEARCH_QUERY_LENGTH
-      ) {
-        throw new Error(
-          `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${queryValue.length} characters)`
-        );
+      if (typeof queryValue === "string") {
+        validateSearchQueryLength(queryValue);
       }
     }
   }
@@ -790,18 +801,21 @@ class HelpScoutClient {
     query: string
   ): void {
     if (!SEARCH_RESOURCES.has(resource)) {
-      throw new Error(
-        `Search is only supported for "conversations" and "customers" resources (received "${resource}")`
-      );
+      throw new HelpScoutValidationError({
+        code: "UNSUPPORTED_SEARCH_RESOURCE",
+        field: "resource",
+        message:
+          'Search is only supported for "conversations" and "customers" resources',
+      });
     }
     if (typeof query !== "string" || query.trim() === "") {
-      throw new Error("A non-empty query string is required for search");
+      throw new HelpScoutValidationError({
+        code: "EMPTY_QUERY",
+        field: "query",
+        message: "A non-empty query string is required for search",
+      });
     }
-    if (query.length > MAX_SEARCH_QUERY_LENGTH) {
-      throw new Error(
-        `Search query exceeds Help Scout's ${MAX_SEARCH_QUERY_LENGTH}-character limit (received ${query.length} characters)`
-      );
-    }
+    validateSearchQueryLength(query);
   }
 
   async sendApiRequest(
@@ -1189,14 +1203,22 @@ class HelpScoutClient {
       conversationId === null ||
       String(conversationId).trim() === ""
     ) {
-      throw new Error("A valid conversationId is required");
+      throw new HelpScoutValidationError({
+        code: "INVALID_RESOURCE_ID",
+        field: "conversationId",
+        message: "A valid conversationId is required",
+      });
     }
     if (
       attachmentId === undefined ||
       attachmentId === null ||
       String(attachmentId).trim() === ""
     ) {
-      throw new Error("A valid attachmentId is required");
+      throw new HelpScoutValidationError({
+        code: "INVALID_RESOURCE_ID",
+        field: "attachmentId",
+        message: "A valid attachmentId is required",
+      });
     }
 
     const res = await this.sendApiRequest(
@@ -1260,7 +1282,11 @@ class HelpScoutClient {
       !Number.isInteger(targetNumber) ||
       targetNumber <= 0
     ) {
-      throw new Error(`Invalid conversation number: "${number}"`);
+      throw new HelpScoutValidationError({
+        code: "INVALID_CONVERSATION_NUMBER",
+        field: "number",
+        message: "Invalid conversation number: expected a positive integer",
+      });
     }
 
     const params: HelpScoutClient.ListConversationsParams = Object.assign(
@@ -1318,11 +1344,12 @@ namespace HelpScoutClient {
   export type AddNoteOptions = Types.AddNoteOptions;
   export type ReplyCustomer = Types.ReplyCustomer;
   export type ReplyPayload = Types.ReplyPayload;
+  export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
   export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
   export type HelpScoutApiErrorResponse = Types.HelpScoutApiErrorResponse;
 }
 
-export { HelpScoutApiError };
+export { HelpScoutApiError, HelpScoutValidationError, MAX_SEARCH_QUERY_LENGTH };
 
 export type {
   HttpMethod,
@@ -1357,6 +1384,7 @@ export type {
   AddNoteOptions,
   ReplyCustomer,
   ReplyPayload,
+  HelpScoutValidationErrorCode,
   HelpScoutApiErrorDetail,
   HelpScoutApiErrorResponse,
 } from "./types";

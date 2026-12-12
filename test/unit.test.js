@@ -4,8 +4,36 @@ const assert = require("assert");
 const util = require("util");
 const axios = require("axios");
 
-const HelpScoutClient = require("../dist/index").default;
-const { HelpScoutApiError } = require("../dist/index");
+const {
+  default: HelpScoutClient,
+  HelpScoutApiError,
+  HelpScoutValidationError,
+  MAX_SEARCH_QUERY_LENGTH,
+} = require("..");
+
+/** Check the public error contract, including what is safe to log. */
+function validationError(code, field, message, lengths = {}) {
+  return (err) => {
+    assert.ok(err instanceof Error);
+    assert.ok(err instanceof HelpScoutValidationError);
+    assert.ok(!(err instanceof HelpScoutApiError));
+    assert.match(err.message, message);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(err)), {
+      name: "HelpScoutValidationError",
+      code,
+      field,
+      ...lengths,
+    });
+    for (const key of ["status", "statusCode", "response", "cause"]) {
+      assert.ok(!(key in err));
+    }
+    assert.doesNotMatch(
+      util.inspect(err, { showHidden: true }),
+      /private@example\.com|test-client-id|test-client-secret/
+    );
+    return true;
+  };
+}
 
 function createMockResponse(config, data, status = 200, headers = {}) {
   return {
@@ -238,18 +266,31 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           createMockResponse(config, body);
         await assert.rejects(
           () => client.authenticate(),
-          /invalid response from the OAuth2 token endpoint/
+          {
+            constructor: Error,
+            message: /invalid response from the OAuth2 token endpoint/,
+          }
         );
         assert.strictEqual(client.apiTokens, undefined);
       }
     });
 
-    it("throws when credentials are empty", async function () {
-      const client = new HelpScoutClient({ clientId: "", clientSecret: "" });
-      await assert.rejects(
-        () => client.authenticate(),
-        /Client ID and Client Secret are required/
-      );
+    it("identifies missing credentials before sending a token request", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      const credentials = client.apiCredentials;
+      for (const field of ["clientId", "clientSecret"]) {
+        client.apiCredentials = { ...credentials, [field]: "" };
+        await assert.rejects(
+          () => client.authenticate(),
+          validationError(
+            "MISSING_CREDENTIALS",
+            field,
+            /Client ID and Client Secret are required/
+          )
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
     });
   });
 
@@ -353,23 +394,36 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
       await assert.rejects(
         () => client.listPage("conversations", { mailbox: 123 }),
-        /"mailbox".*"inboxId"/
+        validationError("UNSUPPORTED_PARAMETER", "mailbox", /"mailbox".*"inboxId"/)
       );
       await assert.rejects(
         () => client.listAll("conversations", { assigned_to: 45 }),
-        /"assigned_to".*"assignedId"/
+        validationError(
+          "UNSUPPORTED_PARAMETER",
+          "assigned_to",
+          /"assigned_to".*"assignedId"/
+        )
       );
       await assert.rejects(
         () => client.list("conversations", { folder: 99 }),
-        /"folder".*"viewId"/
+        validationError("UNSUPPORTED_PARAMETER", "folder", /"folder".*"viewId"/)
       );
       await assert.rejects(
         () => client.list("conversations", { page: 2 }),
-        /"page".*cursor/
+        validationError("UNSUPPORTED_PARAMETER", "page", /"page".*cursor/)
       );
       await assert.rejects(
-        () => client.list("customers", { query: "email:a@b.com", mailbox: 1, page: 3 }),
-        /GET \/v3\/customers.*"query".*"mailbox".*"page"/
+        () =>
+          client.list("customers", {
+            page: 3,
+            query: "email:private@example.com",
+            mailbox: 1,
+          }),
+        validationError(
+          "UNSUPPORTED_PARAMETER",
+          "query",
+          /GET \/v3\/customers.*"query".*"mailbox".*"page"/
+        )
       );
       // Also rejects legacy query strings, URLSearchParams, and empty parent args
       await assert.rejects(
@@ -724,49 +778,72 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.deepStrictEqual(customers, [{ id: 401, firstName: "John" }]);
     });
 
-    it("validates search resource, non-empty query, and 500-character limit", async function () {
+    it("rejects unsupported resources and empty queries before authentication", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      client.authenticate = async () => assert.fail("Unexpected authentication");
+      await assert.rejects(
+        () => client.search("private@example.com", "name:Support"),
+        validationError(
+          "UNSUPPORTED_SEARCH_RESOURCE",
+          "resource",
+          /Search is only supported for "conversations" and "customers"/
+        )
+      );
+      for (const query of ["", "   ", undefined, null, 123]) {
+        await assert.rejects(
+          () => client.search("conversations", query),
+          validationError("EMPTY_QUERY", "query", /non-empty query string is required/)
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("accepts 500 characters and rejects 501 across search and list helpers", async function () {
       const { client, authRequests, apiRequests } = setupMockClient(
         async (_req, config) =>
           createMockResponse(config, {
             _embedded: { conversations: [], customers: [] },
             _links: {},
+          }),
+        { includeErrorDetails: true }
+      );
+
+      assert.strictEqual(MAX_SEARCH_QUERY_LENGTH, 500);
+      const exact = "email:private@example.com".padEnd(500, "a");
+      const requests = [
+        (query) => client.search("conversations", query),
+        (query) => client.searchPage("customers", query),
+        (query) => client.searchAll("conversations", query),
+        (query) => client.list("conversations/search", { query }),
+        (query) =>
+          client.listPage("customers/search", new URLSearchParams({ query })),
+        (query) =>
+          client.listAll("customers/search", `?query=${encodeURIComponent(query)}`),
+      ];
+      const authenticate = client.authenticate;
+      client.authenticate = async () => assert.fail("Unexpected authentication");
+      for (const request of requests) {
+        await assert.rejects(
+          () => request(exact + "x"),
+          validationError("QUERY_TOO_LONG", "query", /500-character limit/, {
+            limit: 500,
+            actual: 501,
           })
-      );
-
-      await assert.rejects(
-        () => client.search("mailboxes", "name:Support"),
-        /Search is only supported for "conversations" and "customers"/
-      );
-      await assert.rejects(
-        () => client.search("conversations", "   "),
-        /non-empty query string is required/
-      );
-
-      const overLimitQuery = "a".repeat(501);
-      await assert.rejects(
-        () => client.search("conversations", overLimitQuery),
-        /500-character limit/
-      );
-      await assert.rejects(
-        () => client.searchPage("customers", overLimitQuery),
-        /500-character limit/
-      );
-      await assert.rejects(
-        () => client.searchAll("conversations", overLimitQuery),
-        /500-character limit/
-      );
-      await assert.rejects(
-        () => client.list("conversations/search", { query: overLimitQuery }),
-        /500-character limit/
-      );
+        );
+      }
       assert.strictEqual(authRequests.length, 0);
       assert.strictEqual(apiRequests.length, 0);
 
-      // Exactly 500 characters is allowed
-      const exactLimitQuery = "a".repeat(500);
-      await client.search("conversations", exactLimitQuery);
-      assert.strictEqual(apiRequests.length, 1);
-      assert.strictEqual(apiRequests[0].params.query, exactLimitQuery);
+      client.authenticate = authenticate;
+      for (const request of requests) {
+        await request(exact);
+      }
+      assert.strictEqual(authRequests.length, 1);
+      assert.strictEqual(apiRequests.length, requests.length);
+      for (const { fullUrl } of apiRequests) {
+        assert.strictEqual(new URL(fullUrl).searchParams.get("query"), exact);
+      }
     });
   });
 
@@ -1094,16 +1171,33 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
       await assert.rejects(
         () => client.getAttachmentData(111, 224),
-        /invalid attachment data response/
+        { constructor: Error, message: /invalid attachment data response/ }
       );
+    });
+
+    it("rejects invalid helper arguments before authentication", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      client.authenticate = async () => assert.fail("Unexpected authentication");
       await assert.rejects(
         () => client.getAttachmentData("", 222),
-        /valid conversationId/
+        validationError("INVALID_RESOURCE_ID", "conversationId", /valid conversationId/)
       );
       await assert.rejects(
         () => client.getAttachmentData(111, ""),
-        /valid attachmentId/
+        validationError("INVALID_RESOURCE_ID", "attachmentId", /valid attachmentId/)
       );
+      for (const number of ["private@example.com", "", 0, -1, 1.5]) {
+        await assert.rejects(
+          () => client.getConversationByNumber(number),
+          validationError(
+            "INVALID_CONVERSATION_NUMBER",
+            "number",
+            /Invalid conversation number/
+          )
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
     });
 
     it("addNoteToConversation() forwards optional note fields alongside text", async function () {
@@ -1214,15 +1308,6 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
       const missing = await client.getConversationByNumber(1234);
       assert.strictEqual(missing, null);
-
-      await assert.rejects(
-        () => client.getConversationByNumber("not-a-number"),
-        /Invalid conversation number/
-      );
-      await assert.rejects(
-        () => client.getConversationByNumber(""),
-        /Invalid conversation number/
-      );
     });
 
     it("sendApiRequest() supports optional version, baseUrl, and timeout overrides", async function () {
@@ -1563,7 +1648,10 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
       await assert.rejects(
         () => brokenClient.get("conversations", 77),
-        (err) => err.code === "ECONNRESET" && !(err instanceof HelpScoutApiError)
+        (err) =>
+          err.code === "ECONNRESET" &&
+          !(err instanceof HelpScoutApiError) &&
+          !(err instanceof HelpScoutValidationError)
       );
       assert.strictEqual(brokenReqs.length, 2);
     });
@@ -1676,6 +1764,14 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(createdId, "555");
     });
 
+    it("does not manufacture an HTTP status for transport errors", function () {
+      const error = new axios.AxiosError("socket hang up", "ECONNRESET");
+      assert.throws(
+        () => HelpScoutApiError.fromAxiosError(error),
+        (err) => err === error
+      );
+    });
+
     it("wraps HTTP errors in PII-safe HelpScoutApiError stripping rejectedValue", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) => {
         throw createAxiosHttpError(config, 400, {
@@ -1707,6 +1803,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       }
 
       assert.ok(caught instanceof HelpScoutApiError);
+      assert.ok(!(caught instanceof HelpScoutValidationError));
       assert.ok(caught instanceof Error);
       assert.strictEqual(axios.isAxiosError(caught), false);
       assert.strictEqual(caught.name, "HelpScoutApiError");

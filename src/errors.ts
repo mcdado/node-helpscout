@@ -2,7 +2,42 @@ import type { AxiosError, AxiosResponse } from "axios";
 import type {
   HelpScoutApiErrorDetail,
   HelpScoutApiErrorResponse,
+  HelpScoutValidationErrorCode,
 } from "./types";
+
+/** A local input failure with no HTTP status or request data. */
+export class HelpScoutValidationError extends Error {
+  /** Stable identifier for handling the failure without parsing the message. */
+  readonly code: HelpScoutValidationErrorCode;
+  /** First offending parameter name, when applicable. */
+  readonly field?: string;
+  /** Maximum allowed length for a query that exceeded the limit. */
+  readonly limit?: number;
+  /** Length of the submitted query, measured using JavaScript string length. */
+  readonly actual?: number;
+
+  constructor(options: {
+    code: HelpScoutValidationErrorCode;
+    message: string;
+    field?: string;
+    limit?: number;
+    actual?: number;
+  }) {
+    super(options.message);
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.name = "HelpScoutValidationError";
+    this.code = options.code;
+    if (options.field !== undefined) {
+      this.field = options.field;
+    }
+    if (options.limit !== undefined) {
+      this.limit = options.limit;
+    }
+    if (options.actual !== undefined) {
+      this.actual = options.actual;
+    }
+  }
+}
 
 function sanitizeEmbeddedErrors(
   rawErrors: unknown,
@@ -115,6 +150,7 @@ function extractErrorMessage(
   return `Help Scout API request failed with status code ${response.status}`;
 }
 
+/** An HTTP error response from Help Scout, including the OAuth token endpoint. */
 export class HelpScoutApiError extends Error {
   readonly status: number;
   readonly logRef?: string;
@@ -164,14 +200,18 @@ export class HelpScoutApiError extends Error {
     }
   }
 
+  /** Wrap an HTTP response or rethrow the original transport error unchanged. */
   static fromAxiosError(
     error: AxiosError,
     options?: { includeErrorDetails?: boolean }
   ): HelpScoutApiError {
     const includeDetails = options?.includeErrorDetails === true;
     const response = error.response;
-    const status = response?.status ?? 0;
-    const data: any = response?.data;
+    if (!response) {
+      throw error;
+    }
+    const status = response.status;
+    const data: any = response.data;
     const logRef =
       data && typeof data === "object" && typeof data.logRef === "string"
         ? data.logRef
@@ -183,16 +223,14 @@ export class HelpScoutApiError extends Error {
       typeof data._embedded === "object"
         ? sanitizeEmbeddedErrors(data._embedded.errors, includeDetails)
         : [];
-    const message = response
-      ? extractErrorMessage(response, error.message)
-      : error.message || "Help Scout API request failed";
+    const message = extractErrorMessage(response, error.message);
 
     return new HelpScoutApiError({
       status,
       message,
       logRef,
       errors,
-      response: response ? sanitizeResponse(response, includeDetails) : undefined,
+      response: sanitizeResponse(response, includeDetails),
       cause: sanitizeCause(error, includeDetails),
       includeErrorDetails: includeDetails,
     });

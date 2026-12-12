@@ -244,6 +244,16 @@ export interface ReplyPayload {
   [key: string]: any;
 }
 
+/** Stable identifiers for input checks performed locally by the SDK. */
+export type HelpScoutValidationErrorCode =
+  | "QUERY_TOO_LONG"
+  | "EMPTY_QUERY"
+  | "UNSUPPORTED_SEARCH_RESOURCE"
+  | "UNSUPPORTED_PARAMETER"
+  | "INVALID_CONVERSATION_NUMBER"
+  | "INVALID_RESOURCE_ID"
+  | "MISSING_CREDENTIALS";
+
 export interface HelpScoutApiErrorDetail {
   path?: string;
   message?: string;
