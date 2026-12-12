@@ -83,12 +83,18 @@ const client = new HelpScoutClient(
 );
 ```
 
-`baseUrl` and `baseUrlV3` also set where the access token may go. The client attaches the Bearer
-token only to requests whose origin (scheme, host and port) matches one of these two base URLs.
-A request to any other origin is rejected with a `FOREIGN_ORIGIN` error before it is sent: this
-covers `sendApiRequest()`, `_links.next` links followed by the pagination helpers, 301 redirects and
-direct `client.httpClient` calls. To point the client at a proxy or a local test server, pass its
-URL here:
+The client sends the Bearer token only to the HTTP or HTTPS origins (scheme, host and port) of
+`baseUrl` and `baseUrlV3`. It rejects invalid URLs and requests to other origins with
+`HelpScoutValidationError` code `FOREIGN_ORIGIN` before contacting the target. This applies to
+`sendApiRequest()`, pagination links the client follows and direct `client.httpClient` calls.
+
+The client disables automatic redirects in Node. It follows up to five `301 Moved Permanently`
+responses for `GET` and `HEAD` requests when each destination is on a configured origin. This
+supports merged conversations. It never follows redirects for the OAuth token request or for
+writes. By default, an unfollowed redirect raises `HelpScoutApiError` with the original HTTP
+status, including when a `301` points to another origin.
+
+To use a proxy or a local test server, pass its URL to the constructor.
 
 ```js
 const client = new HelpScoutClient(
@@ -115,7 +121,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_RESOURCE_ID` | `conversationId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
-| `FOREIGN_ORIGIN` | `url` | A request URL resolves outside the origins of `baseUrl` and `baseUrlV3`. Nothing is sent and the URL is not included in the error. |
+| `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
 Use the exported limit to check the complete query before sending it. The SDK measures JavaScript
 string length before URL encoding. A query exactly at the limit is valid.
@@ -205,8 +211,8 @@ and all `POST` / `PUT` / `PATCH` / `DELETE` mutations — continue using `/v2/`.
 - **Search Query Limit & Rate Limits:** Both `Search Conversations (v3)` and `Search Customers (v3)` enforce Help Scout's
   **500-character** query limit client-side and count as **2 requests** toward your API rate limit.
 - **System Users & Merged Conversations:** `Get Conversation (v3)` and `List Threads (v3)` preserve `system_user` types on
-  `createdBy` / `assignee` / `assignedTo`, and `get("conversations", id)` follows same-origin `301 Moved Permanently`
-  redirects for merged conversations.
+  `createdBy` / `assignee` / `assignedTo`, and `get("conversations", id)` follows `301 Moved Permanently`
+  redirects to configured origins for merged conversations.
 
 ## Testing
 
@@ -331,7 +337,9 @@ const threads = await client.list(
 
 ### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
 
-`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages. If `nextUrl` points to another origin, `fetchNextPage()` and `listAll()` / `searchAll()` reject with `FOREIGN_ORIGIN` instead of requesting it:
+`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages.
+
+The client rejects malformed pagination links with `FOREIGN_ORIGIN`. If `nextUrl` points outside both configured origins, `fetchNextPage()`, `listAll()` and `searchAll()` raise the same error before requesting that page.
 
 ```js
 let page = await client.listPage("threads", undefined, "conversations", conversationId);
@@ -600,7 +608,7 @@ await client.sendApiRequest(method, url, data, params, requestOptions);
 
 **method:** HTTP Method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`)
 
-**url:** A path relative to `options.baseUrl` (v2 by default) / `options.baseUrlV3` (when `requestOptions.version === "v3"`), or an absolute URL on the origin of one of them. A leading `/` does not leave the base path: `"/mailboxes"` and `"mailboxes"` both resolve to `{baseUrl}mailboxes`. Any URL that resolves to another origin, including protocol-relative (`//host/path`) and backslash forms (`/\host/path`), is rejected with `FOREIGN_ORIGIN` before authentication.
+**url:** A path relative to `options.baseUrl` (v2 by default) or `options.baseUrlV3` (when `requestOptions.version === "v3"`), or an absolute HTTP(S) URL on either configured origin. Both `"/mailboxes"` and `"mailboxes"` resolve to `{baseUrl}mailboxes`. The client rejects URLs that resolve to other origins, including protocol-relative (`//host/path`) and backslash forms (`/\host/path`), with `FOREIGN_ORIGIN` before authentication. It also rejects leading whitespace, ASCII control characters and schemes without an authority (such as `https:example.com`).
 
 **data:** Optional request body for `POST`/`PATCH`/`PUT` requests
 

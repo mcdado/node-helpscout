@@ -102,8 +102,15 @@ function getLastSegment(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-function resolveUrl(href: string, baseUrl: string): string {
-  return new URL(href, baseUrl).toString();
+function foreignOriginError(): HelpScoutValidationError {
+  // Neither the URL nor a parser error (which can include the input) is safe
+  // to log. Both may contain personal data in the path or query string.
+  return new HelpScoutValidationError({
+    code: "FOREIGN_ORIGIN",
+    field: "url",
+    message:
+      "Request URL does not resolve to the configured Help Scout API origin; the request was not sent",
+  });
 }
 
 // URLs that carry their own authority: an optional scheme followed by two
@@ -111,32 +118,44 @@ function resolveUrl(href: string, baseUrl: string): string {
 // WHATWG URL parsers treat "\" like "/" in http(s) URLs, so all of these can
 // point at a host other than the base URL's.
 const URL_WITH_AUTHORITY_PATTERN = /^([a-z][a-z\d+\-.]*:)?[\\/]{2}/i;
+const URL_SCHEME_PATTERN = /^[a-z][a-z\d+\-.]*:/i;
 
 /**
- * Turn a request URL into the absolute URL that will actually be sent.
- * Paths are appended to the base URL the way axios does (so "/mailboxes"
- * stays under "/v2/"); URLs with an authority are resolved as URL parsers do.
- * Returns undefined when the result is not a valid absolute URL.
+ * API paths like "/mailboxes" stay under the base path (e.g. "/v2/").
+ * HAL links and redirect locations use standard URL resolution instead.
  */
-function resolveRequestUrl(url: unknown, baseUrl: string): string | undefined {
-  if (typeof url !== "string") {
-    return undefined;
+function resolveUrl(
+  url: unknown,
+  baseUrl: string,
+  kind: "request" | "link" = "link"
+): string {
+  // URL parsers strip some whitespace and controls before parsing. Reject
+  // ambiguous input before deciding whether it is a path or an authority.
+  if (typeof url !== "string" || /^\s|[\x00-\x1f\x7f]/.test(url)) {
+    throw foreignOriginError();
   }
+  const hasAuthority = URL_WITH_AUTHORITY_PATTERN.test(url);
+  if (!hasAuthority && URL_SCHEME_PATTERN.test(url)) {
+    throw foreignOriginError();
+  }
+
   try {
-    if (URL_WITH_AUTHORITY_PATTERN.test(url)) {
-      return new URL(url, baseUrl).href;
+    if (kind === "request" && !hasAuthority) {
+      return new URL(normalizeBaseUrl(baseUrl) + url.replace(/^\/+/, "")).href;
     }
-    return new URL(normalizeBaseUrl(baseUrl) + url.replace(/^\/+/, "")).href;
+    return new URL(url, baseUrl || undefined).href;
   } catch {
-    return undefined;
+    throw foreignOriginError();
   }
 }
 
 function getOrigin(url: string): string | undefined {
   try {
-    const origin = new URL(url).origin;
-    // Opaque origins (file:, data:, javascript:, …) serialize as "null".
-    return origin === "null" ? undefined : origin;
+    const parsed = new URL(url);
+    // A blob: URL can inherit an HTTPS origin without being an HTTP URL.
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.origin
+      : undefined;
   } catch {
     return undefined;
   }
@@ -323,6 +342,10 @@ class HelpScoutClient {
         config.baseURL ?? this.options.baseUrl
       );
       config.baseURL = undefined;
+      // Automatic redirects bypass this interceptor. Enforce manual handling
+      // even on direct httpClient calls, for both Node HTTP and fetch.
+      config.maxRedirects = 0;
+      config.fetchOptions = { ...config.fetchOptions, redirect: "manual" };
 
       if (this.apiTokens !== undefined) {
         config.headers.Authorization = `Bearer ${this.apiTokens.accessToken}`;
@@ -357,9 +380,8 @@ class HelpScoutClient {
         const status = error.response?.status;
         const method = (requestConfig.method ?? "GET").toUpperCase();
 
-        // Follow 301 Moved Permanently redirects (e.g. merged conversations)
-        // when surfaced by an adapter or transport, but only towards the
-        // configured API origins.
+        // Follow 301s for merged conversations only on configured origins.
+        // A blocked redirect retains the original HTTP error and status.
         if (status === 301 && (method === "GET" || method === "HEAD")) {
           const location = getHeaderCaseInsensitive(
             error.response?.headers,
@@ -373,11 +395,10 @@ class HelpScoutClient {
           ) {
             let nextUrl: string | undefined;
             try {
-              const currentUrl = resolveUrl(
-                requestConfig.url ?? "",
-                requestConfig.baseURL ?? this.options.baseUrl
+              const candidateUrl = resolveUrl(
+                location,
+                requestConfig.url ?? this.options.baseUrl
               );
-              const candidateUrl = resolveUrl(location.trim(), currentUrl);
               if (this.#isAllowedOrigin(candidateUrl)) {
                 nextUrl = candidateUrl;
               }
@@ -468,16 +489,9 @@ class HelpScoutClient {
 
   /** Resolve a request URL and reject it unless it stays on an allowed origin. */
   #assertAllowedRequestUrl(url: unknown, baseUrl: string): string {
-    const resolved = resolveRequestUrl(url, baseUrl);
-    if (resolved === undefined || !this.#isAllowedOrigin(resolved)) {
-      // The URL is left out of the error: it may come from external input
-      // and carry personal data in its path or query string.
-      throw new HelpScoutValidationError({
-        code: "FOREIGN_ORIGIN",
-        field: "url",
-        message:
-          "Request URL does not resolve to the configured Help Scout API origin; the request was not sent",
-      });
+    const resolved = resolveUrl(url, baseUrl, "request");
+    if (!this.#isAllowedOrigin(resolved)) {
+      throw foreignOriginError();
     }
     return resolved;
   }
@@ -553,6 +567,9 @@ class HelpScoutClient {
         url: this.options.baseUrl + "oauth2/token",
         method: "POST",
         timeout: this.options.timeout,
+        // Never replay the form containing the client secret on a redirect.
+        maxRedirects: 0,
+        fetchOptions: { redirect: "manual" },
         // Sent as a form body so the credentials stay out of the URL.
         data: new URLSearchParams({
           grant_type: "client_credentials",
