@@ -1310,7 +1310,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(missing, null);
     });
 
-    it("sendApiRequest() supports optional version, baseUrl, and timeout overrides", async function () {
+    it("sendApiRequest() supports optional version and timeout overrides", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
         createMockResponse(config, { ok: true })
       );
@@ -1331,13 +1331,6 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
       await client.sendApiRequest(
         "GET",
-        "custom/endpoint",
-        undefined,
-        undefined,
-        { baseUrl: "https://custom.example.com/api" }
-      );
-      await client.sendApiRequest(
-        "GET",
         "https://api.helpscout.net/v3/conversations/999",
         undefined,
         undefined,
@@ -1355,10 +1348,6 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
       assert.strictEqual(
         apiRequests[2].url,
-        "https://custom.example.com/api/custom/endpoint"
-      );
-      assert.strictEqual(
-        apiRequests[3].url,
         "https://api.helpscout.net/v3/conversations/999"
       );
     });
@@ -1951,6 +1940,385 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.ok(
         !apiRequests.some((r) => r.url.includes("evil.example.com"))
       );
+    });
+  });
+
+  describe("Bearer token stays on the configured API origins", function () {
+    const foreignOrigin = (err) =>
+      validationError(
+        "FOREIGN_ORIGIN",
+        "url",
+        /does not resolve to the configured Help Scout API origin/
+      )(err);
+
+    // Forms that point outside https://api.helpscout.net once resolved.
+    const FOREIGN_URLS = [
+      "https://evil.example.com/v2/conversations",
+      "HTTPS://EVIL.EXAMPLE.COM/v2/conversations",
+      "//evil.example.com/v2/conversations",
+      "/\\evil.example.com/v2/conversations",
+      "\\\\evil.example.com/v2/conversations",
+      "\\/evil.example.com/v2/conversations",
+      "https:\\\\evil.example.com/v2/conversations",
+      "http://api.helpscout.net/v2/conversations",
+      "https://api.helpscout.net:8443/v2/conversations",
+      "https://api.helpscout.net.evil.example.com/v2/conversations",
+      "https://api.helpscout.net@evil.example.com/v2/conversations",
+      "///evil.example.com/v2/conversations",
+      "file:///etc/passwd",
+    ];
+
+    it("rejects foreign, protocol-relative and backslash URLs in sendApiRequest() before authenticating", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) => createMockResponse(config, { ok: true })
+      );
+
+      for (const url of FOREIGN_URLS) {
+        for (const requestOptions of [undefined, { version: "v3" }]) {
+          await assert.rejects(
+            () =>
+              client.sendApiRequest(
+                "GET",
+                url,
+                undefined,
+                undefined,
+                requestOptions
+              ),
+            foreignOrigin,
+            url
+          );
+        }
+      }
+
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("rejects foreign URLs passed to httpClient directly without attaching the token", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) => createMockResponse(config, { ok: true })
+      );
+      await client.authenticate();
+      assert.ok(client.apiTokens.accessToken);
+
+      for (const url of FOREIGN_URLS) {
+        await assert.rejects(() => client.httpClient.get(url), foreignOrigin);
+      }
+      await assert.rejects(
+        () =>
+          client.httpClient.request({
+            url: "conversations",
+            baseURL: "https://evil.example.com/v2/",
+          }),
+        foreignOrigin
+      );
+
+      assert.strictEqual(authRequests.length, 1);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("rejects the removed requestOptions.baseUrl, whatever its origin", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) => createMockResponse(config, { ok: true })
+      );
+
+      for (const baseUrl of [
+        "https://evil.example.com/api",
+        "https://api.helpscout.net/v2/",
+      ]) {
+        await assert.rejects(
+          () =>
+            client.sendApiRequest("GET", "mailboxes", undefined, undefined, {
+              baseUrl,
+            }),
+          validationError(
+            "UNSUPPORTED_PARAMETER",
+            "baseUrl",
+            /requestOptions\.baseUrl is not supported/
+          )
+        );
+      }
+
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("keeps relative paths and same-origin absolute URLs working", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { ok: true })
+      );
+
+      await client.sendApiRequest("GET", "mailboxes");
+      await client.sendApiRequest("GET", "/mailboxes");
+      await client.sendApiRequest(
+        "GET",
+        "conversations/1",
+        undefined,
+        undefined,
+        { version: "v3" }
+      );
+      await client.sendApiRequest(
+        "GET",
+        "https://api.helpscout.net/v3/conversations/2?embed=threads"
+      );
+      await client.sendApiRequest(
+        "GET",
+        "HTTPS://API.HELPSCOUT.NET:443/v2/users/me"
+      );
+      await client.httpClient.get("tags");
+
+      assert.deepStrictEqual(
+        apiRequests.map((r) => r.url),
+        [
+          "https://api.helpscout.net/v2/mailboxes",
+          "https://api.helpscout.net/v2/mailboxes",
+          "https://api.helpscout.net/v3/conversations/1",
+          "https://api.helpscout.net/v3/conversations/2?embed=threads",
+          "https://api.helpscout.net/v2/users/me",
+          "https://api.helpscout.net/v2/tags",
+        ]
+      );
+      for (const request of apiRequests) {
+        assert.strictEqual(request.headers.Authorization, "Bearer mock-token-1");
+      }
+    });
+
+    it("allows the origins configured in the constructor, and only those", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient(
+        async (_req, config) => createMockResponse(config, { ok: true }),
+        {
+          baseUrl: "http://127.0.0.1:4010/v2",
+          baseUrlV3: "http://localhost:4011/v3",
+        }
+      );
+
+      await client.sendApiRequest("GET", "mailboxes");
+      await client.sendApiRequest(
+        "GET",
+        "conversations/1",
+        undefined,
+        undefined,
+        { version: "v3" }
+      );
+      await client.sendApiRequest("GET", "http://127.0.0.1:4010/v2/users/me");
+      await client.sendApiRequest("GET", "http://localhost:4011/v3/customers");
+
+      await assert.rejects(
+        () =>
+          client.sendApiRequest(
+            "GET",
+            "https://api.helpscout.net/v2/mailboxes"
+          ),
+        foreignOrigin
+      );
+      await assert.rejects(
+        () => client.sendApiRequest("GET", "http://127.0.0.1:4011/v3/x"),
+        foreignOrigin
+      );
+      await assert.rejects(
+        () => client.sendApiRequest("GET", "//localhost:4010/v2/x"),
+        foreignOrigin
+      );
+
+      assert.strictEqual(
+        authRequests[0].url,
+        "http://127.0.0.1:4010/v2/oauth2/token"
+      );
+      assert.deepStrictEqual(
+        apiRequests.map((r) => r.url),
+        [
+          "http://127.0.0.1:4010/v2/mailboxes",
+          "http://localhost:4011/v3/conversations/1",
+          "http://127.0.0.1:4010/v2/users/me",
+          "http://localhost:4011/v3/customers",
+        ]
+      );
+    });
+
+    it("refuses to follow _links.next to another origin in listAll() and fetchNextPage()", async function () {
+      const FOREIGN_NEXT_LINKS = [
+        "https://evil.example.com/v3/customers?cursor=c2",
+        "//evil.example.com/v3/customers?cursor=c2",
+        "/\\evil.example.com/v3/customers?cursor=c2",
+        "\\\\evil.example.com/v3/customers?cursor=c2",
+      ];
+      let nextHref;
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {
+          _embedded: { customers: [{ id: 1 }] },
+          _links: { next: { href: nextHref } },
+        })
+      );
+
+      for (const href of FOREIGN_NEXT_LINKS) {
+        nextHref = href;
+        apiRequests.length = 0;
+
+        await assert.rejects(() => client.listAll("customers"), foreignOrigin);
+        assert.strictEqual(apiRequests.length, 1, href);
+
+        const firstPage = await client.listPage("customers");
+        assert.strictEqual(firstPage.hasMore, true);
+        await assert.rejects(
+          () => client.fetchNextPage(firstPage),
+          foreignOrigin
+        );
+        assert.strictEqual(apiRequests.length, 2, href);
+      }
+
+      // A page object built or altered by the caller gets the same check.
+      await assert.rejects(
+        () =>
+          client.fetchNextPage({
+            items: [],
+            hasMore: true,
+            nextUrl: "//evil.example.com/v3/customers?cursor=c2",
+            links: {},
+          }),
+        foreignOrigin
+      );
+      assert.ok(!apiRequests.some((r) => r.url.includes("evil.example.com")));
+    });
+
+    it("keeps following same-origin and relative _links.next", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.url.includes("cursor=c3")) {
+          return createMockResponse(config, {
+            _embedded: { customers: [{ id: 3 }] },
+            _links: {},
+          });
+        }
+        if (req.url.includes("cursor=c2")) {
+          return createMockResponse(config, {
+            _embedded: { customers: [{ id: 2 }] },
+            _links: { next: { href: "/v3/customers?cursor=c3" } },
+          });
+        }
+        return createMockResponse(config, {
+          _embedded: { customers: [{ id: 1 }] },
+          _links: {
+            next: { href: "https://api.helpscout.net/v3/customers?cursor=c2" },
+          },
+        });
+      });
+
+      const items = await client.listAll("customers");
+      assert.deepStrictEqual(items, [{ id: 1 }, { id: 2 }, { id: 3 }]);
+      assert.deepStrictEqual(
+        apiRequests.map((r) => r.url),
+        [
+          "https://api.helpscout.net/v3/customers",
+          "https://api.helpscout.net/v3/customers?cursor=c2",
+          "https://api.helpscout.net/v3/customers?cursor=c3",
+        ]
+      );
+    });
+
+    it("does not follow 301 redirects to protocol-relative or backslash locations", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.url.endsWith("/conversations/555")) {
+          throw createAxiosHttpError(
+            config,
+            301,
+            {},
+            { location: "//evil.example.com/v3/conversations/222" }
+          );
+        }
+        if (req.url.endsWith("/conversations/666")) {
+          throw createAxiosHttpError(
+            config,
+            301,
+            {},
+            { location: "/\\evil.example.com/v3/conversations/222" }
+          );
+        }
+        return createMockResponse(config, {});
+      });
+
+      for (const id of [555, 666]) {
+        await assert.rejects(
+          () => client.get("conversations", id),
+          (err) => err instanceof HelpScoutApiError && err.status === 301
+        );
+      }
+      assert.strictEqual(apiRequests.length, 2);
+      assert.ok(!apiRequests.some((r) => r.url.includes("evil.example.com")));
+    });
+
+    it("sends no token to another origin over real HTTP, native redirects included", async function () {
+      const http = require("http");
+      const listen = (handler) =>
+        new Promise((resolve) => {
+          const server = http.createServer(handler);
+          server.listen(0, "127.0.0.1", () => resolve(server));
+        });
+      const close = (server) =>
+        new Promise((resolve) => server.close(() => resolve()));
+
+      const foreignHits = [];
+      const foreign = await listen((req, res) => {
+        foreignHits.push({ url: req.url, headers: req.headers });
+        res.setHeader("Content-Type", "application/json");
+        res.end("{}");
+      });
+      const foreignBase = `http://127.0.0.1:${foreign.address().port}`;
+
+      const apiHits = [];
+      const api = await listen((req, res) => {
+        apiHits.push({ url: req.url, headers: req.headers });
+        res.setHeader("Content-Type", "application/json");
+        if (req.url === "/v2/oauth2/token") {
+          res.end(
+            JSON.stringify({ access_token: "real-token", expires_in: 7200 })
+          );
+        } else if (req.url === "/v2/moved") {
+          res.statusCode = 302;
+          res.setHeader("Location", `${foreignBase}/landing`);
+          res.end();
+        } else {
+          res.end(JSON.stringify({ ok: true }));
+        }
+      });
+      const apiBase = `http://127.0.0.1:${api.address().port}`;
+
+      try {
+        const client = new HelpScoutClient(
+          { clientId: "test-client-id", clientSecret: "test-client-secret" },
+          { baseUrl: `${apiBase}/v2/`, maxRetries: 0, timeout: 2000 }
+        );
+
+        const ok = await client.sendApiRequest("GET", "mailboxes");
+        assert.deepStrictEqual(ok.data, { ok: true });
+        const mailboxesHit = apiHits.find((h) => h.url === "/v2/mailboxes");
+        assert.strictEqual(
+          mailboxesHit.headers.authorization,
+          "Bearer real-token"
+        );
+
+        const foreignHost = foreignBase.slice("http://".length);
+        for (const url of [
+          `${foreignBase}/steal`,
+          `//${foreignHost}/steal`,
+          `/\\${foreignHost}/steal`,
+          `\\\\${foreignHost}/steal`,
+        ]) {
+          await assert.rejects(
+            () => client.sendApiRequest("GET", url),
+            foreignOrigin
+          );
+        }
+        assert.strictEqual(foreignHits.length, 0);
+
+        // axios follows this 302 itself (follow-redirects), outside the
+        // client's interceptors: the Authorization header must be dropped.
+        await client.sendApiRequest("GET", "moved");
+        assert.strictEqual(foreignHits.length, 1);
+        assert.strictEqual(foreignHits[0].url, "/landing");
+        assert.strictEqual(foreignHits[0].headers.authorization, undefined);
+      } finally {
+        await close(api);
+        await close(foreign);
+      }
     });
   });
 });

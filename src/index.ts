@@ -106,6 +106,42 @@ function resolveUrl(href: string, baseUrl: string): string {
   return new URL(href, baseUrl).toString();
 }
 
+// URLs that carry their own authority: an optional scheme followed by two
+// slashes or backslashes ("https://host", "//host", "/\host", "\\host").
+// WHATWG URL parsers treat "\" like "/" in http(s) URLs, so all of these can
+// point at a host other than the base URL's.
+const URL_WITH_AUTHORITY_PATTERN = /^([a-z][a-z\d+\-.]*:)?[\\/]{2}/i;
+
+/**
+ * Turn a request URL into the absolute URL that will actually be sent.
+ * Paths are appended to the base URL the way axios does (so "/mailboxes"
+ * stays under "/v2/"); URLs with an authority are resolved as URL parsers do.
+ * Returns undefined when the result is not a valid absolute URL.
+ */
+function resolveRequestUrl(url: unknown, baseUrl: string): string | undefined {
+  if (typeof url !== "string") {
+    return undefined;
+  }
+  try {
+    if (URL_WITH_AUTHORITY_PATTERN.test(url)) {
+      return new URL(url, baseUrl).href;
+    }
+    return new URL(normalizeBaseUrl(baseUrl) + url.replace(/^\/+/, "")).href;
+  } catch {
+    return undefined;
+  }
+}
+
+function getOrigin(url: string): string | undefined {
+  try {
+    const origin = new URL(url).origin;
+    // Opaque origins (file:, data:, javascript:, …) serialize as "null".
+    return origin === "null" ? undefined : origin;
+  } catch {
+    return undefined;
+  }
+}
+
 function inferEmbeddedKeyFromUrl(url: string, baseUrl: string): string {
   try {
     const parsed = new URL(url, baseUrl);
@@ -278,6 +314,16 @@ class HelpScoutClient {
     });
 
     this.httpClient.interceptors.request.use(async (config) => {
+      // Every request made through httpClient (including retries, redirects
+      // and direct httpClient calls) is resolved and checked here, before the
+      // Bearer token is attached. The checked absolute URL replaces url and
+      // baseURL, so axios sends exactly the URL that was checked.
+      config.url = this.#assertAllowedRequestUrl(
+        config.url,
+        config.baseURL ?? this.options.baseUrl
+      );
+      config.baseURL = undefined;
+
       if (this.apiTokens !== undefined) {
         config.headers.Authorization = `Bearer ${this.apiTokens.accessToken}`;
         (config as RetryableRequestConfig)._authToken =
@@ -311,8 +357,9 @@ class HelpScoutClient {
         const status = error.response?.status;
         const method = (requestConfig.method ?? "GET").toUpperCase();
 
-        // Follow same-origin 301 Moved Permanently redirects (e.g. merged
-        // conversations) when surfaced by an adapter or transport.
+        // Follow 301 Moved Permanently redirects (e.g. merged conversations)
+        // when surfaced by an adapter or transport, but only towards the
+        // configured API origins.
         if (status === 301 && (method === "GET" || method === "HEAD")) {
           const location = getHeaderCaseInsensitive(
             error.response?.headers,
@@ -331,9 +378,7 @@ class HelpScoutClient {
                 requestConfig.baseURL ?? this.options.baseUrl
               );
               const candidateUrl = resolveUrl(location.trim(), currentUrl);
-              if (
-                new URL(candidateUrl).origin === new URL(currentUrl).origin
-              ) {
+              if (this.#isAllowedOrigin(candidateUrl)) {
                 nextUrl = candidateUrl;
               }
             } catch {
@@ -403,6 +448,38 @@ class HelpScoutClient {
         return await Promise.reject(error);
       }
     );
+  }
+
+  /**
+   * The single origin check used for requests and 301 redirects: a URL is
+   * allowed only if its origin (scheme, host and port) matches the origin of
+   * options.baseUrl or options.baseUrlV3.
+   */
+  #isAllowedOrigin(url: string): boolean {
+    const origin = getOrigin(url);
+    if (origin === undefined) {
+      return false;
+    }
+    return (
+      origin === getOrigin(this.options.baseUrl) ||
+      origin === getOrigin(this.options.baseUrlV3)
+    );
+  }
+
+  /** Resolve a request URL and reject it unless it stays on an allowed origin. */
+  #assertAllowedRequestUrl(url: unknown, baseUrl: string): string {
+    const resolved = resolveRequestUrl(url, baseUrl);
+    if (resolved === undefined || !this.#isAllowedOrigin(resolved)) {
+      // The URL is left out of the error: it may come from external input
+      // and carry personal data in its path or query string.
+      throw new HelpScoutValidationError({
+        code: "FOREIGN_ORIGIN",
+        field: "url",
+        message:
+          "Request URL does not resolve to the configured Help Scout API origin; the request was not sent",
+      });
+    }
+    return resolved;
   }
 
   #isTokenValid(): boolean {
@@ -825,18 +902,27 @@ class HelpScoutClient {
     params?: Record<string, any> | URLSearchParams,
     requestOptions?: HelpScoutClient.ApiRequestOptions
   ): Promise<any> {
-    await this.authenticate();
-
-    let targetUrl = url;
-    const isAbsolute = /^https?:\/\//i.test(url);
-    if (!isAbsolute && (requestOptions?.baseUrl || requestOptions?.version)) {
-      const resolvedBaseUrl = requestOptions.baseUrl
-        ? normalizeBaseUrl(requestOptions.baseUrl)
-        : requestOptions.version === "v3"
-          ? this.options.baseUrlV3
-          : this.options.baseUrl;
-      targetUrl = resolvedBaseUrl + url.replace(/^\/+/, "");
+    // requestOptions.baseUrl was removed before 3.0.0: reject it rather than
+    // silently sending the request to the default base URL.
+    if ((requestOptions as any)?.baseUrl !== undefined) {
+      throw new HelpScoutValidationError({
+        code: "UNSUPPORTED_PARAMETER",
+        field: "baseUrl",
+        message:
+          'requestOptions.baseUrl is not supported: pass a path with { version: "v2" | "v3" }, or an absolute URL on the configured API origin',
+      });
     }
+
+    // Check the URL before authenticating, like the other local validations.
+    // The request interceptor checks it again before attaching the token.
+    const targetUrl = this.#assertAllowedRequestUrl(
+      url,
+      requestOptions?.version === "v3"
+        ? this.options.baseUrlV3
+        : this.options.baseUrl
+    );
+
+    await this.authenticate();
 
     const requestConfig: Record<string, any> = {
       url: targetUrl,

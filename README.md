@@ -83,6 +83,20 @@ const client = new HelpScoutClient(
 );
 ```
 
+`baseUrl` and `baseUrlV3` also set where the access token may go. The client attaches the Bearer
+token only to requests whose origin (scheme, host and port) matches one of these two base URLs.
+A request to any other origin is rejected with a `FOREIGN_ORIGIN` error before it is sent: this
+covers `sendApiRequest()`, `_links.next` links followed by the pagination helpers, 301 redirects and
+direct `client.httpClient` calls. To point the client at a proxy or a local test server, pass its
+URL here:
+
+```js
+const client = new HelpScoutClient(
+  { clientId, clientSecret },
+  { baseUrl: "http://127.0.0.1:4010/v2/" } // baseUrlV3 becomes http://127.0.0.1:4010/v3/
+);
+```
+
 ## Error Handling
 
 ### Local validation (`HelpScoutValidationError`)
@@ -97,10 +111,11 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `QUERY_TOO_LONG` | `query` | A v3 search query exceeds `limit` (500). `actual` is the submitted string length. |
 | `EMPTY_QUERY` | `query` | A search helper received a blank, missing, or non-string query. |
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
-| `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. |
+| `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_RESOURCE_ID` | `conversationId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
+| `FOREIGN_ORIGIN` | `url` | A request URL resolves outside the origins of `baseUrl` and `baseUrlV3`. Nothing is sent and the URL is not included in the error. |
 
 Use the exported limit to check the complete query before sending it. The SDK measures JavaScript
 string length before URL encoding. A query exactly at the limit is valid.
@@ -316,7 +331,7 @@ const threads = await client.list(
 
 ### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
 
-`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages:
+`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages. If `nextUrl` points to another origin, `fetchNextPage()` and `listAll()` / `searchAll()` reject with `FOREIGN_ORIGIN` instead of requesting it:
 
 ```js
 let page = await client.listPage("threads", undefined, "conversations", conversationId);
@@ -585,13 +600,19 @@ await client.sendApiRequest(method, url, data, params, requestOptions);
 
 **method:** HTTP Method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`)
 
-**url:** Full URL, or a path relative to `options.baseUrl` (v2 by default) / `options.baseUrlV3` (when `requestOptions.version === "v3"`)
+**url:** A path relative to `options.baseUrl` (v2 by default) / `options.baseUrlV3` (when `requestOptions.version === "v3"`), or an absolute URL on the origin of one of them. A leading `/` does not leave the base path: `"/mailboxes"` and `"mailboxes"` both resolve to `{baseUrl}mailboxes`. Any URL that resolves to another origin, including protocol-relative (`//host/path`) and backslash forms (`/\host/path`), is rejected with `FOREIGN_ORIGIN` before authentication.
 
 **data:** Optional request body for `POST`/`PATCH`/`PUT` requests
 
 **params:** Optional query parameters object or `URLSearchParams`
 
-**requestOptions:** Optional `{ version?: "v2" | "v3", baseUrl?: string, timeout?: number }`
+**requestOptions:** Optional `{ version?: "v2" | "v3", timeout?: number }`
+
+> **Changed after 3.0.0-rc2:** `requestOptions.baseUrl` is no longer accepted and is rejected with
+> `UNSUPPORTED_PARAMETER`. Requests to an origin other than `baseUrl` / `baseUrlV3` now fail with
+> `FOREIGN_ORIGIN` instead of being sent with the Bearer token. Use `version` for the v2/v3 base
+> path, an absolute URL on the configured origin, or configure `baseUrl` / `baseUrlV3` in the
+> constructor.
 
 ```js
 // Custom relative v3 call without manually prepending client.options.baseUrlV3
