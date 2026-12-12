@@ -1956,7 +1956,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
     };
 
     // Foreign origins and inputs that must never be treated as API paths.
-    const FOREIGN_URLS = [
+    const REJECTED_LOCATIONS = [
       "https://evil.example.com/v2/conversations?email=private@example.com",
       "HTTPS://EVIL.EXAMPLE.COM/v2/conversations",
       "//evil.example.com/v2/conversations",
@@ -1978,6 +1978,12 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       "https:evil.example.com",
       " https://evil.example.com",
       "/\t/evil.example.com",
+      "http://[bad",
+    ];
+    // Node rejects LF and DEL in HTTP headers and newer Axios releases
+    // strip them from mocked headers. Exercise these as raw request inputs.
+    const REJECTED_REQUEST_URLS = [
+      ...REJECTED_LOCATIONS,
       "https://api.helpscout.net/u\nsers",
       "users\x7f",
     ];
@@ -1987,7 +1993,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         async (_req, config) => createMockResponse(config, { ok: true })
       );
 
-      for (const url of FOREIGN_URLS) {
+      for (const url of REJECTED_REQUEST_URLS) {
         for (const requestOptions of [undefined, { version: "v3" }]) {
           await assert.rejects(
             () =>
@@ -2015,7 +2021,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       await client.authenticate();
       assert.ok(client.apiTokens.accessToken);
 
-      for (const url of FOREIGN_URLS) {
+      for (const url of REJECTED_REQUEST_URLS) {
         await assert.rejects(() => client.httpClient.get(url), foreignOrigin);
       }
       await assert.rejects(
@@ -2288,7 +2294,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         throw createAxiosHttpError(config, 301, {}, { location });
       });
 
-      for (const url of [...FOREIGN_URLS, "http://[bad"]) {
+      for (const url of REJECTED_LOCATIONS) {
         location = url;
         apiRequests.length = 0;
         await assert.rejects(() => client.get("conversations", 555), apiStatus(301));
