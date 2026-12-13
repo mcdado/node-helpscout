@@ -232,14 +232,13 @@ and all `POST` / `PUT` / `PATCH` / `DELETE` mutations — continue using `/v2/`.
 ## Testing
 
 The offline suite checks the public TypeScript declarations and runs the unit tests without Help Scout credentials.
-Build first so both checks use the current package entry point.
+It builds the package first, so both checks use the current sources.
 
 ```sh
-$ npm run build
 $ npm run test:unit
 ```
 
-To check the declarations alone after building, run `npm run test:types`.
+To check the declarations alone, run `npm run test:types`. It also builds first.
 
 The integration suite uses the live Help Scout API.
 
@@ -249,8 +248,9 @@ The integration suite uses the live Help Scout API.
 **Step 2:** Run the tests
 
 ```sh
+# uses the existing build, so run `npm run build` after changing the sources:
 $ npm run test:integration
-# or run the declaration checks with both the unit and integration suites (build first):
+# or build, then run the declaration checks with both the unit and integration suites:
 $ npm test
 ```
 
