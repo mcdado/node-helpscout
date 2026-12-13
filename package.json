@@ -13,8 +13,9 @@
   "scripts": {
     "build": "tsc",
     "prepublishOnly": "npm run build",
-    "test": "mocha",
-    "test:unit": "mocha test/unit.test.js",
+    "test": "npm run test:types && mocha",
+    "test:unit": "npm run test:types && mocha test/unit.test.js",
+    "test:types": "tsc -p test/tsconfig.json",
     "test:integration": "mocha test/index.js"
   },
   "repository": {

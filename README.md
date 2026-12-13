@@ -232,7 +232,7 @@ Full test suite (includes live Help Scout API integration tests):
 
 ```sh
 $ npm run test:integration
-# or run both unit and integration suites:
+# or run the declaration checks with both the unit and integration suites (build first):
 $ npm test
 ```
 
