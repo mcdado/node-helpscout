@@ -25,7 +25,10 @@ This README covers v3. To try the current release candidate, install the `next` 
 $ npm install node-helpscout@next
 ```
 
-Version `3.0.0-rc4` adds typed helpers for creating, reading and updating conversations, resolving
+In `3.0.0-rc5`, [`createConversation()`](#createconversation) reads the conversation ID from `Location`
+when a `201 Created` response lacks a usable `Resource-ID`. This requires no extra request.
+
+Version `3.0.0-rc4` added typed helpers for creating, reading and updating conversations, resolving
 merged IDs, listing threads and uploading attachments.
 
 To install the stable release, use the default tag.
