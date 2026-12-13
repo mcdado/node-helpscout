@@ -701,6 +701,11 @@ await client.updateConversation(conversationId, {
 | `/assignTo` | `replace` | Numeric user or team ID |
 | `/assignTo` | `remove` | Omit `value` to unassign |
 
+**Publishing a draft** — Replacing `/draft` with `false` targets the conversation. In live tests, this
+published a phone conversation in the `draft` state and its phone thread. An imported conversation was
+already `published` and the same request returned `204` while its phone thread stayed in `draft`.
+Check the thread's `state` with `getConversationThreads()` if you need to confirm publication.
+
 ## addNoteToConversation();
 
 Adds an internal note to a conversation (`POST /v2/conversations/{id}/notes`). Optionally forwards extra note fields such as `user`, `attachments`, `imported`, `createdAt`, and `status`:
