@@ -219,6 +219,17 @@ function resourceIdSegment(
   });
 }
 
+/** Reject a missing ID before it can be dropped from the URL. */
+function requireId(id: unknown, field: string): void {
+  if (id === undefined || id === null || String(id).trim() === "") {
+    throw new HelpScoutValidationError({
+      code: "INVALID_RESOURCE_ID",
+      field,
+      message: `A valid ${field} is required`,
+    });
+  }
+}
+
 function getLastSegment(path: string): string {
   const parts = path.split("/");
   return parts[parts.length - 1] || path;
@@ -842,15 +853,14 @@ class HelpScoutClient {
     parentResourceId?: string | number
   ): string {
     const normalizedParent =
-      parentResource !== undefined ? normalizeSegment(parentResource) : "";
-    if (
-      normalizedParent !== "" &&
-      parentResourceId !== undefined &&
-      parentResourceId !== ""
-    ) {
-      return `${normalizedParent}/${parentResourceId}/`;
+      typeof parentResource === "string" ? normalizeSegment(parentResource) : "";
+    if (normalizedParent === "") {
+      return "";
     }
-    return "";
+    // Without its ID the parent would vanish and the write would hit the
+    // top-level resource instead.
+    requireId(parentResourceId, "parentResourceId");
+    return `${normalizedParent}/${parentResourceId}/`;
   }
 
   #normalizeQueryParams(
@@ -1582,28 +1592,8 @@ class HelpScoutClient {
     conversationId: string | number,
     attachmentId: string | number
   ): Promise<string> {
-    if (
-      conversationId === undefined ||
-      conversationId === null ||
-      String(conversationId).trim() === ""
-    ) {
-      throw new HelpScoutValidationError({
-        code: "INVALID_RESOURCE_ID",
-        field: "conversationId",
-        message: "A valid conversationId is required",
-      });
-    }
-    if (
-      attachmentId === undefined ||
-      attachmentId === null ||
-      String(attachmentId).trim() === ""
-    ) {
-      throw new HelpScoutValidationError({
-        code: "INVALID_RESOURCE_ID",
-        field: "attachmentId",
-        message: "A valid attachmentId is required",
-      });
-    }
+    requireId(conversationId, "conversationId");
+    requireId(attachmentId, "attachmentId");
 
     const res = await this.sendApiRequest(
       "GET",
@@ -1625,6 +1615,7 @@ class HelpScoutClient {
     text: string,
     options?: HelpScoutClient.AddNoteOptions
   ): Promise<string | undefined> {
+    requireId(conversationId, "conversationId");
     const payload: Record<string, any> = { text };
     if (options) {
       const keys = Object.keys(options);
@@ -1649,6 +1640,7 @@ class HelpScoutClient {
     conversationId: string | number,
     payload: HelpScoutClient.ReplyPayload
   ): Promise<string | undefined> {
+    requireId(conversationId, "conversationId");
     return await this.create(
       "reply",
       payload,

@@ -134,7 +134,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
-| `INVALID_RESOURCE_ID` | `conversationId`, `threadId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
+| `INVALID_RESOURCE_ID` | `conversationId`, `threadId`, `attachmentId` or `parentResourceId` | `getAttachmentData()`, `addNoteToConversation()` or `addReplyToConversation()` received a missing or blank ID, or `create()`, `updatePut()`, `updatePatch()` or `delete()` received a parent resource without its ID. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
@@ -336,6 +336,10 @@ response returns `undefined`, because it names no single resource. A successful
 returns `undefined`. For a [note](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/)
 or a [reply](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/reply/), the ID identifies
 the new **thread**. Only `createConversation()` reads `Location` and returns a numeric **conversation** ID when available.
+
+A parent resource needs its ID. `create()`, `updatePut()`, `updatePatch()` and `delete()` reject a parent
+without one, and the note and reply helpers reject a missing conversation ID. Each throws
+`INVALID_RESOURCE_ID` before any request is sent.
 
 ## list(), listPage(), and listAll();
 

@@ -1794,6 +1794,48 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         }
       });
 
+      it("rejects a parent resource without its ID before authentication", async function () {
+        const { client, authRequests, apiRequests } = setupMockClient();
+        client.authenticate = async () => assert.fail("Unexpected authentication");
+        const reply = { customer: { id: 42 }, text: "Reply" };
+        for (const id of [undefined, null, "", "  "]) {
+          for (const call of [
+            () => client.addNoteToConversation(id, "Note"),
+            () => client.addReplyToConversation(id, reply),
+          ]) {
+            await assert.rejects(
+              call,
+              validationError("INVALID_RESOURCE_ID", "conversationId", /valid conversationId/)
+            );
+          }
+          for (const call of [
+            () => client.create("notes", { text: "Note" }, "conversations", id),
+            () => client.updatePut("emails", 7, {}, "customers", id),
+            () => client.updatePatch("emails", 7, {}, "customers", id),
+            () => client.delete("emails", 7, "customers", id),
+          ]) {
+            await assert.rejects(
+              call,
+              validationError("INVALID_RESOURCE_ID", "parentResourceId", /valid parentResourceId/)
+            );
+          }
+        }
+        assert.strictEqual(authRequests.length, 0);
+        assert.strictEqual(apiRequests.length, 0);
+      });
+
+      it("keeps top-level writes free of a parent segment", async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, {}, 204)
+        );
+        await client.create("customers", {}, undefined, 5);
+        await client.delete("customers", 7, "", "");
+        assert.deepStrictEqual(apiRequests.map((req) => req.url), [
+          "https://api.helpscout.net/v2/customers",
+          "https://api.helpscout.net/v2/customers/7",
+        ]);
+      });
+
       it("posts the payload unchanged to v2 and returns the conversation Resource-ID", async function () {
         const { client, apiRequests } = setupMockClient(async (_req, config) =>
           createMockResponse(config, { threadIds: [101, 102] }, 201, {
