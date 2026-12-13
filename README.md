@@ -131,7 +131,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `QUERY_TOO_LONG` | `query` | A v3 search query exceeds `limit` (500). `actual` is the submitted string length. |
 | `EMPTY_QUERY` | `query` | A search helper received a blank, missing, or non-string query. |
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
-| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl`, `parentResource` or `subResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a parent or sub-resource name was invalid or missing for a supplied ID. The message lists removed parameters in SDK validation order. |
+| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl`, `resource`, `parentResource` or `subResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, a resource name was blank or read as URL syntax, or a parent or sub-resource name was invalid or missing for a supplied ID. The message lists removed parameters in SDK validation order. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
 | `INVALID_RESOURCE_ID` | `resourceId`, `subResourceId`, `parentResourceId`, `conversationId`, `threadId` or `attachmentId` | A required ID is missing or fails the [resource ID checks](#resource-ids). `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
@@ -333,8 +333,11 @@ const remove = (resource: string, id: number, ...parent: [] | [name: string, id:
 The generic methods accept finite numbers and non-blank strings as IDs. Each ID must fit
 in a single URL path segment. A value like `..` could otherwise direct a request to the
 parent resource. The SDK trims surrounding whitespace and rejects `/`, `\`, `?`, `#` and
-dot segments (`.`, `..` and their `%2e` variants) before authentication. Parent and sub-resource names follow
-the same rules, with inner slashes allowed for nested paths.
+dot segments (`.`, `..` and their `%2e` variants) before authentication. Resource, parent and sub-resource
+names follow the same rules, with inner slashes allowed for nested paths such as `customers/12/emails`.
+A blank or unsafe `resource` raises `UNSUPPORTED_PARAMETER` on `resource` in `create()`, `updatePut()`,
+`updatePatch()`, `delete()`, `get()` and the list methods. Pass query parameters as `queryParams`, not
+inside the resource name.
 
 These checks cover `resourceId`, `parentResourceId`, a supplied `subResourceId` in `get()` and
 the IDs passed to `getAttachmentData()`, `addNoteToConversation()` and `addReplyToConversation()`.

@@ -563,7 +563,6 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         () => client.updatePatch("snooze", "", {}, "conversations", 99),
         () => client.updatePut("schedule", "", {}, "conversations", 99),
         () => client.updatePut("status", "", {}, "extension", 4),
-        () => client.updatePut("teams/../members", "", {}),
         () => client.delete("snooze", "..", "conversations", 99),
       ]) {
         await assert.rejects(
@@ -575,13 +574,61 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(apiRequests.length, 0);
     });
 
+    it("rejects resource names that read as URL syntax before authentication", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      client.authenticate = async () => assert.fail("Unexpected authentication");
+      const invalidResource = validationError(
+        "UNSUPPORTED_PARAMETER", "resource", /valid resource name/
+      );
+      const names = [
+        "..", ".", "%2E%2e", "../conversations", "customers/..", "teams/../members",
+        "customers#", "customers?page=2", "customers/12#ignored/address", "a\\b",
+        "", "  ", "///", undefined, null, 7, {},
+      ];
+      for (const name of names) {
+        for (const call of [
+          () => client.create(name, {}),
+          () => client.create(name, {}, "customers", 5),
+          () => client.updatePut(name, 7, {}),
+          () => client.updatePut(name, "", {}),
+          () => client.updatePatch(name, 7, {}, "customers", 5),
+          () => client.delete(name, 7),
+          () => client.get(name, 7),
+          () => client.list(name),
+          () => client.listPage(name, undefined, "customers", 5),
+          () => client.listAll(name, undefined, undefined, undefined, { maxPages: 1 }),
+        ]) {
+          await assert.rejects(call, invalidResource);
+        }
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("keeps nested, dotted and padded resource names", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { _embedded: { emails: [], "v1.2": [] } }, 201)
+      );
+      await client.create(" /customers/ ", {});
+      await client.delete("customers/12/emails", 7);
+      await client.updatePatch("extension/v1.2", 7, {});
+      await client.list("/customers/12/emails/");
+      await client.get("extension/v1.2", "id..7");
+      assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
+        "/v2/customers",
+        "/v2/customers/12/emails/7",
+        "/v2/extension/v1.2/7",
+        "/v2/customers/12/emails",
+        "/v2/extension/v1.2/id..7",
+      ]);
+    });
+
     it("does not generalize the address exception to missing or unsafe IDs", async function () {
       const { client, authRequests, apiRequests } = setupMockClient();
       for (const call of [
         () => client.updatePut("customers", "", {}),
         () => client.delete("address", ""),
         () => client.delete("address", "", "organizations", 12),
-        () => client.delete("customers/12#ignored/address", ""),
         () => client.updatePatch("address", "", {}, "customers", 12),
         () => client.updatePut("address", "..", {}, "customers", 12),
         () => client.delete("address", "%2e%2e", "customers", 12),

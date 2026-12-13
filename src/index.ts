@@ -121,9 +121,9 @@ type ChildListCall<
       ...parent: ParentPair<Name, Id>,
     ];
 
-// TypeScript stops inferring R when only T is supplied. In that case keep
-// each routed resource paired with its own parameters, including /search.
-type Path<R extends string> = `${"" | "/"}${R}${"" | "/"}`;
+// With only <T>, TypeScript cannot infer R. Enumerate common spellings for
+// that overload. Inferred and explicitly supplied paths use NormalizedResource.
+type Path<R extends string> = `${"" | " "}${"" | "/"}${R}${"" | "/"}${"" | " "}`;
 type V2Resource =
   | "customer-properties"
   | "mailboxes"
@@ -149,9 +149,15 @@ type V3ListResource =
   | `${Types.SearchResource}/search`
   | `conversations/${string}/threads`;
 
+type ChildPath<R extends string, Known extends string> = string extends R
+  ? Path<Known>
+  : Types.NormalizedResource<R> extends Known
+    ? R
+    : never;
+
 type KnownChildListArguments<R extends string, ThreadParent extends string> =
-  | ChildListCall<R & Path<"threads">, Types.ListThreadsParams, ThreadParent>
-  | ChildListCall<R & Path<CustomerCollection>, Types.QueryParams, Path<"customers">>
+  | ChildListCall<ChildPath<R, "threads">, Types.ListThreadsParams, ThreadParent>
+  | ChildListCall<ChildPath<R, CustomerCollection>, Types.QueryParams, Path<"customers">>
   | ChildListCall<R, Types.QueryParams, Path<V2Resource>>;
 
 type KnownListArguments =
@@ -161,9 +167,8 @@ type KnownListArguments =
 
 // With explicit <T, R>, TypeScript cannot infer the parent. Keep the known
 // pairs for ambiguous child names until the caller supplies a parent type.
-type DefaultListParent<R extends string> = R extends Path<"threads" | "address">
-  ? never
-  : string;
+type DefaultListParent<R extends string> =
+  Types.NormalizedResource<R> extends "threads" | "address" ? never : string;
 
 type ListArguments<
   R extends string,
@@ -258,9 +263,16 @@ function altersPath(segment: string): boolean {
   return /[/\\?#]/.test(segment) || /^(?:\.|%2e){1,2}$/i.test(segment);
 }
 
+const RESOURCE_NAME_MESSAGES = {
+  resource: "Provide a valid resource name",
+  parentResource:
+    "Provide a valid parentResource with parentResourceId or omit both",
+  subResource: "Provide a valid subResource when specifying a subResourceId",
+};
+
 function requireResourceName(
   value: unknown,
-  field: "parentResource" | "subResource"
+  field: keyof typeof RESOURCE_NAME_MESSAGES
 ): string {
   const name =
     typeof value === "string" ? value.replace(/^[\s/]+|[\s/]+$/g, "") : "";
@@ -269,9 +281,7 @@ function requireResourceName(
     throw new HelpScoutValidationError({
       code: "UNSUPPORTED_PARAMETER",
       field,
-      message: field === "parentResource"
-        ? "Provide a valid parentResource with parentResourceId or omit both"
-        : "Provide a valid subResource when specifying a subResourceId",
+      message: RESOURCE_NAME_MESSAGES[field],
     });
   }
   return name;
@@ -958,7 +968,7 @@ class HelpScoutClient {
     parent: ParentArguments<string, string | number>
   ): string {
     const { segment } = this.#resolveParent(parent);
-    const path = segment + normalizeSegment(resource);
+    const path = segment + requireResourceName(resource, "resource");
     // Older JavaScript callers also omit the ID with undefined on PUT.
     if (
       (resourceId === "" || (method === "PUT" && resourceId === undefined)) &&
@@ -1057,7 +1067,7 @@ class HelpScoutClient {
     parentResource?: string,
     parentResourceId?: string | number
   ): ResolvedListEndpoint {
-    const normalizedResource = normalizeSegment(resource);
+    const normalizedResource = requireResourceName(resource, "resource");
     const parent = this.#resolveParent([parentResource, parentResourceId]);
     if (!parent.name) {
       if (V3_LIST_RESOURCES.has(normalizedResource)) {
@@ -1102,7 +1112,7 @@ class HelpScoutClient {
     subResource?: string,
     subResourceId?: string | number
   ): ResolvedGetEndpoint {
-    const normalizedResource = normalizeSegment(resource);
+    const normalizedResource = requireResourceName(resource, "resource");
     const id = requireId(resourceId, "resourceId");
     const hasSubResourceId =
       subResourceId !== undefined && subResourceId !== "";
@@ -1317,7 +1327,7 @@ class HelpScoutClient {
     ...parent: ParentArguments<Name, Id>
   ): Promise<string | undefined> {
     const { segment } = this.#resolveParent(parent);
-    const normalizedResource = normalizeSegment(resource);
+    const normalizedResource = requireResourceName(resource, "resource");
 
     const resourceRes = await this.sendApiRequest(
       "POST",

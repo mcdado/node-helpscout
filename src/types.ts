@@ -170,11 +170,19 @@ export type SearchQueryParams =
 /** Generic parameters for other resources, including v2 sub-resources. */
 export type QueryParams = Record<string, any>;
 
-type TrimSlashes<R extends string> = R extends `/${infer Path}`
-  ? TrimSlashes<Path>
-  : R extends `${infer Path}/`
-    ? TrimSlashes<Path>
-    : R;
+// Match the slashes and ECMAScript whitespace stripped by requireResourceName().
+type ResourcePadding =
+  | "/" | " " | "\t" | "\n" | "\r" | "\v" | "\f" | "\u00a0" | "\ufeff"
+  | "\u1680" | "\u2000" | "\u2001" | "\u2002" | "\u2003" | "\u2004" | "\u2005"
+  | "\u2006" | "\u2007" | "\u2008" | "\u2009" | "\u200a" | "\u2028" | "\u2029"
+  | "\u202f" | "\u205f" | "\u3000";
+
+export type NormalizedResource<R extends string> =
+  R extends `${ResourcePadding}${infer Path}`
+    ? NormalizedResource<Path>
+    : R extends `${infer Path}${ResourcePadding}`
+      ? NormalizedResource<Path>
+      : R;
 
 interface ListParams {
   conversations: ListConversationsParams;
@@ -184,17 +192,17 @@ interface ListParams {
 }
 
 export type ListParamsForResource<R extends string> =
-  TrimSlashes<R> extends `customers/${string}/address`
+  NormalizedResource<R> extends `customers/${string}/address`
     ? never
-    : TrimSlashes<R> extends keyof ListParams
-      ? ListParams[TrimSlashes<R>]
-      : TrimSlashes<R> extends `conversations/${string}/threads`
+    : NormalizedResource<R> extends keyof ListParams
+      ? ListParams[NormalizedResource<R>]
+      : NormalizedResource<R> extends `conversations/${string}/threads`
         ? ListThreadsParams
         : QueryParams;
 
 // Apply the same rules to a split path as to a direct list request.
 export type ChildListParams<R extends string, Parent extends string> =
-  ListParamsForResource<`${TrimSlashes<Parent>}/${string}/${TrimSlashes<R>}`>;
+  ListParamsForResource<`${NormalizedResource<Parent>}/${string}/${NormalizedResource<R>}`>;
 
 export interface HalLink {
   href: string;

@@ -106,6 +106,33 @@ client.list("customers", { ...customerFilters, inboxId: 7 });
 // @ts-expect-error Leading and trailing slashes still route to the same v3 endpoint.
 client.list("/customers/", { status: "pending" });
 
+// Runtime strips any combination of slashes and whitespace at the edges.
+client.list(" customers ", { firstName: "Alex" });
+client.list<Customer>(" /customers/ ", { firstName: "Alex" });
+client.listPage(" /conversations/ ", { status: "active" });
+client.listAll(" threads ", { page: 1 }, "\t/conversations/\n", 7);
+client.listPage<ConversationThread>(" threads ", { page: 1 }, " /conversations/ ", 7);
+client.list<ConversationThread, "\t threads ">("\t threads ", { page: 1 }, "conversations", 7);
+client.list(" extension ", { custom: true });
+// @ts-expect-error Padding cannot enable conversation filters on customers.
+client.list(" customers ", { status: "pending" });
+// @ts-expect-error Mixed separators still resolve to List Conversations.
+client.listPage(" /conversations/ ", { firstName: "Alex" });
+// @ts-expect-error A padded search path still needs its query.
+client.listAll("\n/customers/search/\t");
+// @ts-expect-error A direct thread path uses page numbers, even with padding.
+client.list(" /conversations/42/threads/ ", { cursor: "next" });
+// @ts-expect-error Trimming the parent and child separately selects v3 threads.
+client.listPage(" threads ", { cursor: "next" }, "\t/conversations/\n", 42);
+// @ts-expect-error An explicit padded child name still selects v3 threads.
+client.list<ConversationThread, " threads ">(" threads ", { cursor: "next" }, "conversations", 42);
+// @ts-expect-error An address remains a single object after trimming the path.
+client.list(" customers/10/address ");
+// @ts-expect-error A padded parent cannot turn a single address into a collection.
+client.listAll("address", undefined, " customers ", 10);
+// @ts-expect-error An explicit padded child cannot bypass the address restriction.
+client.listPage<CustomerAddress, " /address/ ">(" /address/ ", undefined, "customers", id);
+
 const query = "email:alex@example.com";
 const options: SearchConversationsParams = {
   cursor: "next",
