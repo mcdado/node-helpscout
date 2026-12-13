@@ -596,7 +596,7 @@ export interface CustomerAddress {
 
 /** Directory entry returned by v3 List/Search Customers and v2 Get Customer. */
 export interface Customer
-  extends Omit<ConversationCustomer, "id" | "email" | "gender"> {
+  extends Omit<ConversationCustomer, "id" | "email" | "gender" | "phone"> {
   id: number;
   createdAt: string;
   updatedAt: string;

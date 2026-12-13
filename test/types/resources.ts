@@ -80,3 +80,6 @@ const email: string | undefined = entry._embedded?.emails?.[0]?.value;
 const value: string | undefined = entry._embedded?.properties?.[0]?.value;
 // @ts-expect-error Directory email addresses are embedded as a collection.
 entry.email;
+const phone: string | undefined = entry._embedded?.phones?.[0]?.value;
+// @ts-expect-error Phone numbers are embedded too. The field belongs to the create payload.
+entry.phone;

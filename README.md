@@ -285,7 +285,8 @@ is absent from the v3 enumeration. For [tag colors](https://developer.helpscout.
 prefer `tag.styles?.default.background.fill` over the deprecated `tag.color`.
 
 Use [`Customer`](https://developer.helpscout.com/mailbox-api/endpoints/customers/get/) for directory reads and
-`ConversationCustomer` for the customer supplied when creating a conversation.
+`ConversationCustomer` for the customer supplied when creating a conversation. A directory entry has no
+`email` or `phone` field: read `_embedded.emails` and `_embedded.phones`.
 The [User](https://developer.helpscout.com/mailbox-api/endpoints/users/get/) and
 [Mailbox](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/get/) types describe the v2 resources.
 
