@@ -2960,6 +2960,45 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         assert.deepStrictEqual(foreignHits, []);
       });
 
+      for (const adapter of ["http", "fetch"]) {
+        it(`keeps only embed=threads from v3 request params on a real ${adapter} redirect`, async function () {
+          if (adapter === "fetch" && typeof fetch !== "function") this.skip();
+          client.httpClient.defaults.adapter = adapter;
+          const first = "/v3/conversations/111?embed=threads&other=omit";
+          redirects.set(first, { status: 301, location: "222" });
+          for (const params of [
+            { embed: "threads", other: "omit" },
+            new URLSearchParams("embed=threads&other=omit"),
+          ]) {
+            await client.sendApiRequest("GET", "conversations/111", undefined, params, {
+              version: "v3",
+            });
+          }
+          const target = "/v3/conversations/222?embed=threads";
+          assert.deepStrictEqual(
+            apiHits.map((hit) => hit.url),
+            ["/v2/oauth2/token", first, target, first, target]
+          );
+        });
+      }
+
+      it("follows allowed v2 redirects with an invalid v3 base and still blocks foreign origins", async function () {
+        client.options.baseUrlV3 = "invalid";
+        const first = "/v2/conversations/111?embed=threads";
+        redirects.set(first, { status: 301, location: "222" });
+        await client.sendApiRequest("GET", "conversations/111?embed=threads");
+        assert.deepStrictEqual(
+          apiHits.map((hit) => hit.url),
+          ["/v2/oauth2/token", first, "/v2/conversations/222"]
+        );
+        redirects.set(first, { status: 301, location: foreignBase });
+        await assert.rejects(
+          () => client.sendApiRequest("GET", "conversations/111?embed=threads"),
+          apiStatus(301)
+        );
+        assert.deepStrictEqual(foreignHits, []);
+      });
+
       it("never contacts a foreign redirect target, even with direct Axios overrides", async function () {
         const location = `${foreignBase}/landing`;
         for (const status of [301, 302, 303, 307, 308]) {

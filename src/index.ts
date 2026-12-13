@@ -222,7 +222,13 @@ function preserveThreadEmbed(
     return to;
   }
   const target = new URL(to);
-  const root = new URL("conversations/", baseUrlV3);
+  let root: URL;
+  try {
+    root = new URL("conversations/", baseUrlV3);
+  } catch {
+    // An unusable v3 base must not block an already allowed v2 redirect.
+    return to;
+  }
   const isConversation = (url: URL) =>
     url.origin === root.origin &&
     url.pathname.startsWith(root.pathname) &&
