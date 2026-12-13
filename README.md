@@ -119,7 +119,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
 | `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
-| `INVALID_RESOURCE_ID` | `conversationId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. |
+| `INVALID_RESOURCE_ID` | `conversationId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `resolveConversationId()`, `getConversationThreads()` and `updateConversation()` require a positive integer ID as a number or decimal string. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
@@ -242,6 +242,26 @@ $ npm test
 ## Features
 
 This library returns **promises** to allow use of async/await. TypeScript **type definitions** are provided for all methods and v3 query parameters.
+
+### Response types
+
+Use the public response types with the generic methods. They describe the JSON returned by Help Scout and are
+available through both named type imports and the client namespace.
+
+```ts
+import type { Conversation, Mailbox, User } from "node-helpscout";
+
+const conversation = await client.get<Conversation>("conversations", 42, "threads");
+const byNumber = await client.getConversationByNumber<Conversation>(1234);
+const users = await client.listAll<User>("users");
+const inboxes = await client.listAll<Mailbox>("mailboxes");
+const author: HelpScoutClient.ConversationPerson | undefined = conversation.createdBy;
+```
+
+In [v3 conversations](https://developer.helpscout.com/mailbox-api/endpoints/conversations/get-v3/) and threads,
+the people shown as authors and assignees are summaries. Their types can include `system_user` and `team`.
+The [User](https://developer.helpscout.com/mailbox-api/endpoints/users/get/) and
+[Mailbox](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/get/) types describe the v2 resources.
 
 # HTTP Methods
 
@@ -442,7 +462,7 @@ const resource = await client.get(
 // Get Conversation with embedded threads (v3)
 const conversation = await client.get("conversations", 123456789, ["threads"]);
 
-// Get full Threads for a Conversation (v3)
+// Get one page of threads. Use getConversationThreads(id) for all pages.
 const threads = await client.get(
   "conversations",
   123456789,
@@ -566,7 +586,7 @@ if (conversationId === undefined) {
 ```
 
 The return type is `Promise<number | undefined>`. The ID comes from the `Resource-ID` header and is converted to a
-number, so it compares equal to the numeric ID returned by `get("conversations", id)`. The generic
+number, so it compares equal to `Conversation.id` and to the result of `resolveConversationId()`. The generic
 `create()` returns the header as a string. A successful response with a missing, blank or non-numeric header yields
 `undefined`. Check for the created conversation before submitting again to
 avoid duplicates. For the full response, including `data.threadIds`, use
@@ -622,6 +642,64 @@ function makeThread(
 
 All these types are available as named type imports and through the client namespace, for example
 `HelpScoutClient.CreateConversationPayload`.
+
+## resolveConversationId();
+
+When conversations merge, the old ID can return a 404 on a write or a thread listing. This helper calls
+`GET /v3/conversations/{id}`, follows [merge redirects](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list-v3/)
+and returns the current numeric ID. Use it explicitly when working with a stored ID that may have changed.
+Writes use the ID you supply and do not follow redirects.
+
+```ts
+const currentId = await client.resolveConversationId(storedId);
+await client.addNoteToConversation(currentId, "Delivery date confirmed.");
+```
+
+If the GET fails or the response lacks a usable ID, the promise rejects. If you already fetched the conversation
+with `get("conversations", storedId)`, use its `id` directly to avoid another request.
+
+## getConversationThreads();
+
+Returns a `Promise<ConversationThread[]>` by following all pages of
+[List Threads (v3)](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list-v3/).
+The result preserves API order (newest first by default), including notes and events. Pass `maxPages` or
+`delayMs` as in `listAll()` to limit the number of pages or pause between requests.
+
+```ts
+const threads = await client.getConversationThreads(conversationId);
+for (const thread of threads) {
+  for (const file of thread._embedded?.attachments ?? []) {
+    console.log(thread.id, file.filename, file.mimeType);
+  }
+}
+```
+
+Each `ThreadAttachmentMetadata` contains a `filename` and an ID. Fetch the bytes separately with
+`getAttachmentData(conversationId, file.id)`. Uploads use `ThreadAttachment` with `fileName` and base64 `data`.
+
+## updateConversation();
+
+Applies one [Update Conversation](https://developer.helpscout.com/mailbox-api/endpoints/conversations/update/)
+operation with `PATCH /v2/conversations/{id}` and returns `Promise<void>`. TypeScript checks the combination
+of `op`, `path` and `value` in `UpdateConversationPayload`. The generic `updatePatch()` remains available.
+
+```ts
+await client.updateConversation(conversationId, {
+  op: "replace",
+  path: "/status",
+  value: "closed",
+});
+```
+
+| Path | Operation | Value accepted by the helper |
+| --- | --- | --- |
+| `/subject` | `replace` | String |
+| `/primaryCustomer.id` | `replace` | Numeric customer ID |
+| `/draft` | `replace` | Boolean. Publishing a draft can send an email. |
+| `/mailboxId` | `move` | Numeric destination inbox ID |
+| `/status` | `replace` | `active`, `pending`, `closed` or `spam` |
+| `/assignTo` | `replace` | Numeric user or team ID |
+| `/assignTo` | `remove` | Omit `value` to unassign |
 
 ## addNoteToConversation();
 

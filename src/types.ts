@@ -326,6 +326,177 @@ export interface CreateConversationPayload {
   fields?: ConversationCustomField[];
 }
 
+/** A single patch operation for PATCH /v2/conversations/{id}. */
+export type UpdateConversationPayload =
+  | { op: "replace"; path: "/subject"; value: string }
+  | { op: "replace"; path: "/primaryCustomer.id"; value: number }
+  | { op: "replace"; path: "/draft"; value: boolean }
+  | { op: "move"; path: "/mailboxId"; value: number }
+  | { op: "replace"; path: "/status"; value: CreateConversationStatus | "spam" }
+  | { op: "replace"; path: "/assignTo"; value: number }
+  | { op: "remove"; path: "/assignTo"; value?: never };
+
+/** A person or team embedded in a conversation or thread. Some summaries omit type. */
+export interface ConversationPerson {
+  id: number;
+  type?: "customer" | "user" | "team" | "system_user";
+  first?: string;
+  last?: string;
+  email?: string;
+  photoUrl?: string;
+}
+
+interface ConversationSource {
+  type: string;
+  via: "user" | "customer";
+}
+
+/** Attachment metadata returned by Help Scout. Use ThreadAttachment for uploads. */
+export interface ThreadAttachmentMetadata {
+  id: number;
+  filename: string;
+  mimeType: string;
+  state: "valid" | "virus";
+  width?: number;
+  height?: number;
+  size?: number;
+  _links?: HalLinks;
+}
+
+/** A v3 thread, including messages, internal notes and conversation events. */
+export interface ConversationThread {
+  id: number;
+  type:
+    | "beaconchat"
+    | "chat"
+    | "customer"
+    | "forwardchild"
+    | "forwardparent"
+    | "lineitem"
+    | "message"
+    | "note"
+    | "phone";
+  status: CreateConversationStatus | "spam";
+  /** Events such as lineitem can omit state and body. */
+  state?: "bounced" | "draft" | "hidden" | "published" | "review";
+  body?: string;
+  action?: {
+    type: string;
+    text?: string;
+    associatedEntities?: Record<string, unknown>;
+  };
+  source?: ConversationSource;
+  customer?: ConversationPerson;
+  createdBy?: ConversationPerson;
+  assignedTo?: ConversationPerson | null;
+  savedReplyId?: number;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  createdAt: string;
+  openedAt?: string;
+  linkedConversationId?: string;
+  rating?: {
+    customerId: number;
+    rating: "great" | "not_good" | "okay";
+    comments?: string;
+  };
+  scheduled?: {
+    scheduledBy: number;
+    sendAsId?: number;
+    createdAt: string;
+    scheduledFor: string;
+    unscheduleOnCustomerReply: boolean;
+  };
+  _embedded?: { attachments?: ThreadAttachmentMetadata[] };
+  _links?: HalLinks;
+}
+
+/** A conversation returned by the v3 get, list and search endpoints. */
+export interface Conversation {
+  id: number;
+  number: number;
+  /** Published thread count, excluding notes. */
+  threads: number;
+  type:
+    | CreateConversationPayload["type"]
+    | "sms"
+    | "messenger"
+    | "instagram"
+    | "whatsapp"
+    | "slack"
+    | "ai-answers";
+  mailboxId: number;
+  folderId?: number;
+  status: ConversationStatus;
+  state: "deleted" | "draft" | "published";
+  subject: string;
+  preview?: string;
+  primaryCustomer?: ConversationPerson;
+  assignee?: ConversationPerson | null;
+  createdBy?: ConversationPerson;
+  createdAt: string;
+  closedBy?: number;
+  closedByUser?: ConversationPerson;
+  closedAt?: string;
+  userUpdatedAt?: string;
+  customerWaitingSince?: { time: string; friendly: string };
+  source?: ConversationSource;
+  tags?: Array<{ id: number; color: string; tag: string }>;
+  cc?: string[];
+  bcc?: string[];
+  customFields?: Array<ConversationCustomField & {
+    name: string;
+    text: string;
+    systemType?: "topic" | "sentiment";
+  }>;
+  snooze?: {
+    snoozedBy: number;
+    snoozedUntil: string;
+    unsnoozeOnCustomerReply: boolean;
+  };
+  nextEvent?: {
+    time: string;
+    eventType: "snooze" | "scheduled";
+    userId: number;
+    cancelOnCustomerReply: boolean;
+  };
+  _embedded?: { threads?: ConversationThread[] };
+  _links?: HalLinks;
+}
+
+/** A Help Scout user returned by /v2/users. */
+export interface User {
+  id: number;
+  type: "user" | "team";
+  firstName: string;
+  lastName: string;
+  email: string;
+  role: "owner" | "admin" | "user" | "light user";
+  timezone: string;
+  createdAt: string;
+  updatedAt: string;
+  lastVisit?: string | null;
+  photoUrl?: string;
+  initials?: string;
+  mention?: string;
+  jobTitle?: string;
+  phone?: string;
+  alternateEmails?: string[];
+  _links?: HalLinks;
+}
+
+/** An inbox returned by /v2/mailboxes. */
+export interface Mailbox {
+  id: number;
+  name: string;
+  slug: string;
+  email: string;
+  createdAt: string;
+  updatedAt: string;
+  _links?: HalLinks;
+}
+
 /** Stable identifiers for input checks performed locally by the SDK. */
 export type HelpScoutValidationErrorCode =
   | "QUERY_TOO_LONG"

@@ -101,6 +101,20 @@ function isNumericId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
+function conversationIdSegment(id: string | number): string {
+  if (isNumericId(id)) {
+    return String(id);
+  }
+  if (typeof id === "string" && /^[1-9]\d*$/.test(id.trim())) {
+    return id.trim();
+  }
+  throw new HelpScoutValidationError({
+    code: "INVALID_RESOURCE_ID",
+    field: "conversationId",
+    message: "Invalid conversationId: expected a positive integer",
+  });
+}
+
 function getLastSegment(path: string): string {
   const parts = path.split("/");
   return parts[parts.length - 1] || path;
@@ -1316,6 +1330,44 @@ class HelpScoutClient {
     );
   }
 
+  /** Follow merged conversation redirects with a GET before writing to the current ID. */
+  async resolveConversationId(conversationId: string | number): Promise<number> {
+    const conversation = await this.get<HelpScoutClient.Conversation>(
+      "conversations",
+      conversationIdSegment(conversationId)
+    );
+    if (!isNumericId(conversation?.id)) {
+      throw new Error("Help Scout returned an invalid conversation ID");
+    }
+    return conversation.id;
+  }
+
+  /** Fetch all v3 thread pages in API order, including notes and events. */
+  async getConversationThreads(
+    conversationId: string | number,
+    options?: HelpScoutClient.PaginationOptions
+  ): Promise<HelpScoutClient.ConversationThread[]> {
+    return this.listAll<HelpScoutClient.ConversationThread>(
+      "threads",
+      undefined,
+      "conversations",
+      conversationIdSegment(conversationId),
+      options
+    );
+  }
+
+  /** Apply one Help Scout patch operation to the supplied conversation ID. */
+  async updateConversation(
+    conversationId: string | number,
+    patch: HelpScoutClient.UpdateConversationPayload
+  ): Promise<void> {
+    return this.updatePatch(
+      "conversations",
+      conversationIdSegment(conversationId),
+      patch
+    );
+  }
+
   async getAttachmentData(
     conversationId: string | number,
     attachmentId: string | number
@@ -1472,6 +1524,13 @@ namespace HelpScoutClient {
   export type CreateThreadType = Types.CreateThreadType;
   export type CreateConversationThread = Types.CreateConversationThread;
   export type CreateConversationPayload = Types.CreateConversationPayload;
+  export type UpdateConversationPayload = Types.UpdateConversationPayload;
+  export type ConversationPerson = Types.ConversationPerson;
+  export type ThreadAttachmentMetadata = Types.ThreadAttachmentMetadata;
+  export type ConversationThread = Types.ConversationThread;
+  export type Conversation = Types.Conversation;
+  export type User = Types.User;
+  export type Mailbox = Types.Mailbox;
   export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
   export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
   export type HelpScoutApiErrorResponse = Types.HelpScoutApiErrorResponse;
@@ -1518,6 +1577,13 @@ export type {
   CreateThreadType,
   CreateConversationThread,
   CreateConversationPayload,
+  UpdateConversationPayload,
+  ConversationPerson,
+  ThreadAttachmentMetadata,
+  ConversationThread,
+  Conversation,
+  User,
+  Mailbox,
   HelpScoutValidationErrorCode,
   HelpScoutApiErrorDetail,
   HelpScoutApiErrorResponse,

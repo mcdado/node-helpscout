@@ -1148,6 +1148,188 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
   });
 
   describe("Helpers & Custom Requests", function () {
+    it("rejects invalid conversation IDs before authentication", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      const patch = { op: "replace", path: "/status", value: "closed" };
+      for (const id of [
+        undefined,
+        null,
+        "",
+        " ",
+        "12/threads",
+        "1?x=2",
+        "1.5",
+        "1e2",
+        0,
+        -4,
+        2.5,
+        NaN,
+        Infinity,
+        Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        for (const call of [
+          () => client.resolveConversationId(id),
+          () => client.getConversationThreads(id),
+          () => client.updateConversation(id, patch),
+        ]) {
+          await assert.rejects(
+            call,
+            validationError(
+              "INVALID_RESOURCE_ID",
+              "conversationId",
+              /positive integer/
+            )
+          );
+        }
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("resolves merged conversations via v3 and writes only to the returned ID", async function () {
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        if (req.url.endsWith("/111")) {
+          throw createAxiosHttpError(
+            config,
+            301,
+            {},
+            { location: "/v3/conversations/222" }
+          );
+        }
+        return req.method === "GET"
+          ? createMockResponse(config, { id: 222, number: 42 })
+          : createMockResponse(config, undefined, 204);
+      });
+
+      const id = await client.resolveConversationId(" 111 ");
+      assert.strictEqual(id, 222);
+      await client.updateConversation(id, { op: "remove", path: "/assignTo" });
+      assert.deepStrictEqual(
+        apiRequests.map(({ method, fullUrl }) => [method, fullUrl]),
+        [
+          ["GET", "https://api.helpscout.net/v3/conversations/111"],
+          ["GET", "https://api.helpscout.net/v3/conversations/222"],
+          ["PATCH", "https://api.helpscout.net/v2/conversations/222"],
+        ]
+      );
+      assert.deepStrictEqual(apiRequests[2].data, {
+        op: "remove",
+        path: "/assignTo",
+      });
+    });
+
+    it("resolves an unchanged ID and never falls back to the input on errors", async function () {
+      let response = { id: 42 };
+      const { client } = setupMockClient(async (_req, config) => {
+        if (response === undefined) throw createAxiosHttpError(config, 404);
+        return createMockResponse(config, response);
+      });
+      assert.strictEqual(await client.resolveConversationId(42), 42);
+      for (const invalid of [null, {}, { id: "42" }, { id: 0 }, { id: 1.5 }]) {
+        response = invalid;
+        await assert.rejects(() => client.resolveConversationId(42), {
+          constructor: Error,
+          message: /invalid conversation ID/,
+        });
+      }
+      response = undefined;
+      await assert.rejects(
+        () => client.resolveConversationId(42),
+        (err) => err instanceof HelpScoutApiError && err.status === 404
+      );
+    });
+
+    it("gets all v3 thread pages in API order and preserves events and attachment metadata", async function () {
+      const first = [
+        { id: 9, type: "lineitem", action: { type: "default" } },
+        { id: 8, type: "note", createdBy: { id: 3, type: "system_user" } },
+      ];
+      const last = [
+        {
+          id: 7,
+          type: "message",
+          _embedded: { attachments: [{ id: 5, filename: "a.txt" }] },
+        },
+      ];
+      const url = "https://example.com/v3/conversations/42/threads";
+      const { client, apiRequests } = setupMockClient(
+        async (req, config) =>
+          createMockResponse(
+            config,
+            req.url === url
+              ? {
+                  _embedded: { threads: first },
+                  _links: { next: { href: "?page=2" } },
+                }
+              : {
+                  _embedded: { threads: last },
+                }
+          ),
+        { baseUrlV3: "https://example.com/v3" }
+      );
+
+      assert.deepStrictEqual(await client.getConversationThreads("42"), [
+        ...first,
+        ...last,
+      ]);
+      assert.deepStrictEqual(
+        await client.getConversationThreads(42, { maxPages: 1 }),
+        first
+      );
+      assert.deepStrictEqual(
+        await client.getConversationThreads(42, { maxPages: 0 }),
+        []
+      );
+      assert.deepStrictEqual(
+        apiRequests.map((req) => req.fullUrl),
+        [url, url + "?page=2", url]
+      );
+      assert.ok(apiRequests.every((req) => req.method === "GET"));
+    });
+
+    it("sends a single v2 patch object and resolves without a response body", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, undefined, 204)
+      );
+      const patch = { op: "move", path: "/mailboxId", value: 17 };
+      assert.strictEqual(
+        await client.updateConversation("42", patch),
+        undefined
+      );
+      assert.strictEqual(apiRequests.length, 1);
+      assert.strictEqual(apiRequests[0].method, "PATCH");
+      assert.strictEqual(
+        apiRequests[0].fullUrl,
+        "https://api.helpscout.net/v2/conversations/42"
+      );
+      assert.deepStrictEqual(apiRequests[0].data, patch);
+    });
+
+    it("never redirects or replays a patch on 301, 404 or 503", async function () {
+      for (const status of [301, 404, 503]) {
+        const { client, apiRequests } = setupMockClient(
+          async (_req, config) => {
+            throw createAxiosHttpError(
+              config,
+              status,
+              {},
+              { location: "/v2/conversations/77" }
+            );
+          }
+        );
+        await assert.rejects(
+          () =>
+            client.updateConversation(42, {
+              op: "replace",
+              path: "/status",
+              value: "closed",
+            }),
+          (err) => err instanceof HelpScoutApiError && err.status === status
+        );
+        assert.strictEqual(apiRequests.length, 1);
+      }
+    });
+
     it("getAttachmentData() fetches base64 data from /v2/conversations/{id}/attachments/{attachmentId}/data", async function () {
       const { client, apiRequests } = setupMockClient(async (req, config) => {
         if (req.url.endsWith("/attachments/222/data")) {

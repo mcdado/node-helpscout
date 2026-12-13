@@ -1,0 +1,92 @@
+import HelpScoutClient from "node-helpscout";
+import type {
+  Conversation,
+  ConversationPerson,
+  ConversationThread,
+  Mailbox,
+  ThreadAttachmentMetadata,
+  UpdateConversationPayload,
+  User,
+} from "node-helpscout";
+
+declare const client: HelpScoutClient;
+
+async function readConversation(oldId: string) {
+  const id: number = await client.resolveConversationId(oldId);
+  const conversation: HelpScoutClient.Conversation =
+    await client.get<Conversation>("conversations", id, "threads");
+  const match: Conversation | null =
+    await client.getConversationByNumber<Conversation>(conversation.number);
+  const mailboxes: HelpScoutClient.Mailbox[] = await client.listAll<Mailbox>("mailboxes");
+  const users: HelpScoutClient.User[] = await client.list<User>("users");
+  const threads = await client.getConversationThreads(id, { maxPages: 2, delayMs: 5 });
+  const page: HelpScoutClient.ConversationThread[] = threads;
+  for (const thread of threads) {
+    const author: ConversationPerson | undefined = thread.createdBy;
+    const text: string | undefined = thread.body;
+    // @ts-expect-error A thread can be an event with no message body.
+    const required: string = thread.body;
+    // @ts-expect-error Replies are returned as messages.
+    if (thread.type === "reply") continue;
+    for (const file of thread._embedded?.attachments ?? []) {
+      const meta: HelpScoutClient.ThreadAttachmentMetadata = file;
+      const filename: string = file.filename;
+      // @ts-expect-error The API returns filename on reads.
+      file.fileName;
+      // @ts-expect-error Attachment data must be fetched separately.
+      file.data;
+    }
+  }
+}
+
+const system: HelpScoutClient.ConversationPerson = { id: 7, type: "system_user" };
+const file: ThreadAttachmentMetadata = {
+  id: 9,
+  filename: "note.txt",
+  mimeType: "text/plain",
+  state: "valid",
+};
+const note: ConversationThread = {
+  id: 12,
+  createdAt: "2026-01-01T10:00:00Z",
+  createdBy: system,
+  assignedTo: { id: 13, type: "team" },
+  type: "note",
+  status: "pending",
+  _embedded: { attachments: [file] },
+};
+
+const patches: UpdateConversationPayload[] = [
+  { op: "replace", path: "/subject", value: "Updated" },
+  { op: "replace", path: "/primaryCustomer.id", value: 7 },
+  { op: "replace", path: "/draft", value: true },
+  { op: "move", path: "/mailboxId", value: 9 },
+  { op: "replace", path: "/status", value: "closed" },
+  { op: "replace", path: "/assignTo", value: 22 },
+  { op: "remove", path: "/assignTo" },
+];
+for (const patch of patches) {
+  const operation: HelpScoutClient.UpdateConversationPayload = patch;
+  const result: Promise<void> = client.updateConversation("42", operation);
+}
+
+// @ts-expect-error The helper accepts one patch at a time.
+client.updateConversation(42, patches);
+// @ts-expect-error Moving inboxes requires the move operation.
+client.updateConversation(42, { op: "replace", path: "/mailboxId", value: 9 });
+// @ts-expect-error A draft flag must be a boolean.
+client.updateConversation(42, { op: "replace", path: "/draft", value: "true" });
+// @ts-expect-error A customer ID is numeric.
+client.updateConversation(42, { op: "replace", path: "/primaryCustomer.id", value: "9" });
+// @ts-expect-error A status change requires a concrete status.
+client.updateConversation(42, { op: "replace", path: "/status", value: "all" });
+// @ts-expect-error Thread-specific statuses are invalid on a conversation patch.
+client.updateConversation(42, { op: "replace", path: "/status", value: "inbox_predefined" });
+// @ts-expect-error Replacing a subject requires a value.
+client.updateConversation(42, { op: "replace", path: "/subject" });
+const removeWithId = { op: "remove", path: "/assignTo", value: 2 } as const;
+// @ts-expect-error An unassignment does not take a value, even through a variable.
+client.updateConversation(42, removeWithId);
+// @ts-expect-error Use the generic method for arbitrary endpoints.
+client.updateConversation(42, { op: "add", path: "/tags", value: "vip" });
+client.updatePatch("conversations", 42, { op: "add", path: "/tags", value: "vip" });
