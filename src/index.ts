@@ -852,15 +852,19 @@ class HelpScoutClient {
     parentResource?: string,
     parentResourceId?: string | number
   ): string {
-    const normalizedParent =
-      typeof parentResource === "string" ? normalizeSegment(parentResource) : "";
-    if (normalizedParent === "") {
+    // Only the two supported ways to omit a parent can select a top-level write.
+    if (parentResource === undefined || parentResource === "") {
       return "";
     }
-    // Without its ID the parent would vanish and the write would hit the
-    // top-level resource instead.
+    if (typeof parentResource !== "string" || /^[\s/]+$/.test(parentResource)) {
+      throw new HelpScoutValidationError({
+        code: "UNSUPPORTED_PARAMETER",
+        field: "parentResource",
+        message: "Expected a resource name for parentResource",
+      });
+    }
     requireId(parentResourceId, "parentResourceId");
-    return `${normalizedParent}/${parentResourceId}/`;
+    return `${normalizeSegment(parentResource)}/${parentResourceId}/`;
   }
 
   #normalizeQueryParams(
@@ -1231,9 +1235,11 @@ class HelpScoutClient {
       data
     );
 
-    // A repeated header can arrive as an array, which names no single resource.
+    // HTTP adapters can join repeated headers into a comma-separated string.
     const resourceId = getHeaderCaseInsensitive(resourceRes.headers, "resource-id");
-    return typeof resourceId === "string" ? resourceId : undefined;
+    return typeof resourceId === "string" && !resourceId.includes(",")
+      ? resourceId
+      : undefined;
   }
 
   /**

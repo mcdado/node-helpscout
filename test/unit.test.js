@@ -1785,6 +1785,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         for (const [header, expected] of [
           [701, "701"],
           [["701", "702"], undefined],
+          ["701,702", undefined],
+          ["701, 701", undefined],
         ]) {
           const { client } = setupMockClient(async (_req, config) =>
             createMockResponse(config, {}, 201, { "Resource-ID": header })
@@ -1822,6 +1824,36 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         }
         assert.strictEqual(authRequests.length, 0);
         assert.strictEqual(apiRequests.length, 0);
+      });
+
+      it("rejects malformed parent resources before authenticating a write", async function () {
+        const { client, authRequests, apiRequests } = setupMockClient();
+        client.authenticate = async () => assert.fail("Unexpected authentication");
+        for (const parent of [null, false, 0, 23, {}, [], "  ", "///", "/ /", " / "]) {
+          for (const call of [
+            () => client.delete("customers", 7, parent, 12),
+            () => client.create("notes", { text: "Note" }, parent, 12),
+            () => client.updatePut("emails", 7, {}, parent, 12),
+            () => client.updatePatch("emails", 7, {}, parent, 12),
+          ]) {
+            await assert.rejects(
+              call,
+              validationError("UNSUPPORTED_PARAMETER", "parentResource", /parentResource/)
+            );
+          }
+        }
+        assert.strictEqual(authRequests.length, 0);
+        assert.strictEqual(apiRequests.length, 0);
+      });
+
+      it("keeps nested writes under the specified parent and normalizes slashes", async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, {}, 204)
+        );
+        await client.delete("emails", 7, "/customers/", 12);
+        assert.deepStrictEqual(apiRequests.map((req) => req.url), [
+          "https://api.helpscout.net/v2/customers/12/emails/7",
+        ]);
       });
 
       it("keeps top-level writes free of a parent segment", async function () {
@@ -3158,7 +3190,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       }
     });
 
-    describe("Redirects over real HTTP", function () {
+    describe("Redirects and response headers over real HTTP", function () {
       const http = require("http");
       const servers = [];
       const listen = (handler) =>
@@ -3174,11 +3206,12 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       const close = (server) =>
         new Promise((resolve) => server.close(() => resolve()));
 
-      let client, foreignBase, foreignHits, apiHits, redirects;
+      let client, foreignBase, foreignHits, apiHits, redirects, createdHeaders;
       beforeEach(async function () {
         foreignHits = [];
         apiHits = [];
         redirects = new Map();
+        createdHeaders = undefined;
         foreignBase = await listen((req, res) => {
           foreignHits.push(req.url);
           res.end("{}");
@@ -3194,6 +3227,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
             res.end(
               JSON.stringify({ access_token: "real-token", expires_in: 7200 })
             );
+          } else if (createdHeaders) {
+            res.writeHead(201, createdHeaders).end();
           } else {
             res.end(JSON.stringify({ ok: true }));
           }
@@ -3240,6 +3275,22 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       });
 
       for (const adapter of ["http", "fetch"]) {
+        it(`ignores repeated Resource-ID headers with the ${adapter} adapter`, async function () {
+          if (adapter === "fetch" && typeof fetch !== "function") this.skip();
+          client.httpClient.defaults.adapter = adapter;
+          createdHeaders = {
+            "Resource-ID": ["701", "702"],
+            Location: "/v2/conversations/123",
+          };
+          assert.strictEqual(await client.create("conversations", {}), undefined);
+          assert.strictEqual(await client.addNoteToConversation(55, "Note"), undefined);
+          const reply = { customer: { id: 42 }, text: "Reply" };
+          assert.strictEqual(await client.addReplyToConversation(55, reply), undefined);
+
+          createdHeaders = { "Resource-ID": "00701" };
+          assert.strictEqual(await client.create("conversations", {}), "00701");
+        });
+
         it(`keeps only embed=threads from v3 request params on a real ${adapter} redirect`, async function () {
           if (adapter === "fetch" && typeof fetch !== "function") this.skip();
           client.httpClient.defaults.adapter = adapter;

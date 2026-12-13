@@ -131,7 +131,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `QUERY_TOO_LONG` | `query` | A v3 search query exceeds `limit` (500). `actual` is the submitted string length. |
 | `EMPTY_QUERY` | `query` | A search helper received a blank, missing, or non-string query. |
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
-| `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
+| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl` or `parentResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a write received an invalid parent resource name. For list calls, the message lists all removed parameters in SDK validation order. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
 | `INVALID_RESOURCE_ID` | `conversationId`, `threadId`, `attachmentId` or `parentResourceId` | `getAttachmentData()`, `addNoteToConversation()` or `addReplyToConversation()` received a missing or blank ID, or `create()`, `updatePut()`, `updatePatch()` or `delete()` received a parent resource without its ID. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
@@ -333,16 +333,20 @@ await client.create(
 ```
 
 `create()`, `addNoteToConversation()` and `addReplyToConversation()` return `Promise<string | undefined>`.
-The value is the raw `Resource-ID` header, even when it contains only digits. A header repeated in the
-response returns `undefined`, because it names no single resource. A successful
+The value is the raw `Resource-ID` header, even when it contains only digits. The SDK returns
+`undefined` for repeated headers and any value containing a comma, since HTTP clients can join
+multiple header values with commas. A successful
 [`201 Created`](https://developer.helpscout.com/mailbox-api/overview/status_codes/) with only `Location`
 returns `undefined`. For a [note](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/)
 or a [reply](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/reply/), the ID identifies
 the new **thread**. Only `createConversation()` reads `Location` and returns a numeric **conversation** ID when available.
 
-A parent resource needs its ID. `create()`, `updatePut()`, `updatePatch()` and `delete()` reject a parent
-without one, and the note and reply helpers reject a missing conversation ID. Each throws
-`INVALID_RESOURCE_ID` before any request is sent.
+For top-level writes, omit `parentResource`. For compatibility, `undefined` and `""` both omit the
+parent and ignore `parentResourceId`. For nested writes, pass both the parent name and its ID.
+`create()`, `updatePut()`, `updatePatch()` and `delete()` reject `null`, other non-string parent names
+and names made up entirely of slashes or whitespace with `UNSUPPORTED_PARAMETER`. A missing or
+blank parent ID raises `INVALID_RESOURCE_ID`, as does a missing conversation ID for a note or reply.
+These checks run before authentication.
 
 ## list(), listPage(), and listAll();
 
