@@ -101,6 +101,17 @@ function isNumericId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
+/** Match the event once, even when moved messages also carry the "merged" action. */
+export function isConversationMergeEvent(
+  thread: Types.ConversationThread
+): thread is Types.ConversationMergeEvent {
+  return (
+    thread.type === "lineitem" &&
+    thread.action?.type === "merged" &&
+    isNumericId(thread.action.associatedEntities?.originalConversation)
+  );
+}
+
 function resourceIdSegment(
   id: string | number,
   field: "conversationId" | "threadId"
@@ -1544,7 +1555,9 @@ namespace HelpScoutClient {
   export type UpdateConversationPayload = Types.UpdateConversationPayload;
   export type ConversationPerson = Types.ConversationPerson;
   export type ThreadAttachmentMetadata = Types.ThreadAttachmentMetadata;
+  export type ConversationThreadAction = Types.ConversationThreadAction;
   export type ConversationThread = Types.ConversationThread;
+  export type ConversationMergeEvent = Types.ConversationMergeEvent;
   export type Conversation = Types.Conversation;
   export type User = Types.User;
   export type Mailbox = Types.Mailbox;
@@ -1597,7 +1610,9 @@ export type {
   UpdateConversationPayload,
   ConversationPerson,
   ThreadAttachmentMetadata,
+  ConversationThreadAction,
   ConversationThread,
+  ConversationMergeEvent,
   Conversation,
   User,
   Mailbox,

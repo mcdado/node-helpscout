@@ -363,28 +363,22 @@ export interface ThreadAttachmentMetadata {
   _links?: HalLinks;
 }
 
-/** A v3 thread, including messages, internal notes and conversation events. */
-export interface ConversationThread {
+/** Help Scout also sets the "merged" action on threads moved by a merge. */
+export interface ConversationThreadAction {
+  type: string;
+  text?: string;
+  associatedEntities?: {
+    /** ID of the conversation merged into the current one. */
+    originalConversation?: number;
+    [key: string]: unknown;
+  };
+}
+
+interface ConversationThreadBase {
   id: number;
-  type:
-    | "beaconchat"
-    | "chat"
-    | "customer"
-    | "forwardchild"
-    | "forwardparent"
-    | "lineitem"
-    | "message"
-    | "note"
-    | "phone";
-  status: CreateConversationStatus | "spam";
-  /** Events such as lineitem can omit state and body. */
   state?: "bounced" | "draft" | "hidden" | "published" | "review";
   body?: string;
-  action?: {
-    type: string;
-    text?: string;
-    associatedEntities?: Record<string, unknown>;
-  };
+  action?: ConversationThreadAction;
   source?: ConversationSource;
   customer?: ConversationPerson;
   createdBy?: ConversationPerson;
@@ -411,6 +405,34 @@ export interface ConversationThread {
   _embedded?: { attachments?: ThreadAttachmentMetadata[] };
   _links?: HalLinks;
 }
+
+type ConversationThreadStatus = CreateConversationStatus | "spam";
+
+/** A v3 thread. Conversation events can omit status, state and body. */
+export type ConversationThread = ConversationThreadBase & (
+  | { type: "lineitem"; status?: ConversationThreadStatus }
+  | {
+      type:
+        | "beaconchat"
+        | "chat"
+        | "customer"
+        | "forwardchild"
+        | "forwardparent"
+        | "message"
+        | "note"
+        | "phone";
+      status: ConversationThreadStatus;
+    }
+);
+
+/** A merge event with a known source ID, as identified by isConversationMergeEvent(). */
+export type ConversationMergeEvent = ConversationThread & {
+  type: "lineitem";
+  action: {
+    type: "merged";
+    associatedEntities: { originalConversation: number };
+  };
+};
 
 /** A conversation returned by the v3 get, list and search endpoints. */
 export interface Conversation {

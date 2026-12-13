@@ -1,8 +1,10 @@
-import HelpScoutClient from "node-helpscout";
+import HelpScoutClient, { isConversationMergeEvent } from "node-helpscout";
 import type {
   Conversation,
+  ConversationMergeEvent,
   ConversationPerson,
   ConversationThread,
+  ConversationThreadAction,
   Mailbox,
   ThreadAttachment,
   ThreadAttachmentMetadata,
@@ -22,7 +24,21 @@ async function readConversation(oldId: string) {
   const users: HelpScoutClient.User[] = await client.list<User>("users");
   const threads = await client.getConversationThreads(id, { maxPages: 2, delayMs: 5 });
   const page: HelpScoutClient.ConversationThread[] = threads;
+  const merges: ConversationMergeEvent[] = threads.filter(isConversationMergeEvent);
+  for (const event of merges) {
+    const line: "lineitem" = event.type;
+    const action: "merged" = event.action.type;
+    const originalId: number = event.action.associatedEntities.originalConversation;
+    const text: string | undefined = event.action.text;
+  }
   for (const thread of threads) {
+    const original: number | undefined = thread.action?.associatedEntities?.originalConversation;
+    if (thread.type === "lineitem") {
+      // @ts-expect-error Events can omit status.
+      const required: string = thread.status;
+    } else {
+      const status: string = thread.status;
+    }
     const author: ConversationPerson | undefined = thread.createdBy;
     const text: string | undefined = thread.body;
     // @ts-expect-error A thread can be an event with no message body.
@@ -39,6 +55,27 @@ async function readConversation(oldId: string) {
     }
   }
 }
+
+const merge: HelpScoutClient.ConversationMergeEvent = {
+  id: 8,
+  type: "lineitem",
+  createdAt: "2026-01-01T10:00:00Z",
+  action: { type: "merged", associatedEntities: { originalConversation: 42 } },
+};
+const moved: ConversationThread = { ...merge, type: "customer", status: "active" };
+// @ts-expect-error A moved customer message is not a merge event.
+const event: ConversationMergeEvent = moved;
+// @ts-expect-error Message threads require a status.
+const missingStatus: ConversationThread = { id: 9, type: "message", createdAt: merge.createdAt };
+const other: HelpScoutClient.ConversationThreadAction = {
+  type: "another-action",
+  associatedEntities: { otherEntity: 12 },
+};
+const action: ConversationThreadAction = other;
+// @ts-expect-error An original conversation ID must be numeric.
+action.associatedEntities = { originalConversation: "42" };
+// @ts-expect-error A merge event guarantees a source ID.
+const incomplete: ConversationMergeEvent = { ...merge, action: { type: "merged" } };
 
 const system: HelpScoutClient.ConversationPerson = { id: 7, type: "system_user" };
 const file: ThreadAttachmentMetadata = {

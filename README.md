@@ -658,6 +658,11 @@ await client.addNoteToConversation(currentId, "Delivery date confirmed.");
 If the GET fails or the response lacks a usable ID, the promise rejects. If you already fetched the conversation
 with `get("conversations", storedId)`, use its `id` directly to avoid another request.
 
+A merge redirect can omit `embed=threads` from its `Location` header. The client follows that URL as supplied,
+so `get("conversations", storedId, "threads")` can return the current conversation with an empty thread list.
+Resolve the ID first when you need threads. Keep the ID alongside the conversation number because
+`getConversationByNumber()` can return `null` for the old number.
+
 ## getConversationThreads();
 
 Returns a `Promise<ConversationThread[]>` by following all pages of
@@ -676,6 +681,26 @@ for (const thread of threads) {
 
 Each `ThreadAttachmentMetadata` contains a `filename` and an ID. Fetch the bytes separately with
 `getAttachmentData(conversationId, file.id)`. Uploads use `ThreadAttachment` with `fileName` and base64 `data`.
+
+### Identifying merge events
+
+Help Scout can mark both the merge event and a moved message with `action.type === "merged"`.
+Use the `isConversationMergeEvent` type guard to select only `lineitem` events with a numeric source ID.
+
+```ts
+import { isConversationMergeEvent } from "node-helpscout";
+
+const currentId = await client.resolveConversationId(storedId);
+const threads = await client.getConversationThreads(currentId);
+for (const event of threads.filter(isConversationMergeEvent)) {
+  const originalId = event.action.associatedEntities.originalConversation;
+  console.log(originalId, "merged into", currentId);
+}
+```
+
+In a `ConversationMergeEvent`, `originalConversation` is the old conversation ID. Use `currentId` for writes.
+On other threads the field is optional. `ConversationThreadAction` also accepts other action types and
+entity keys. Check `thread.type` before relying on `status`, which can be absent on `lineitem` events.
 
 ## updateConversation();
 

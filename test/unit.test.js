@@ -8,6 +8,7 @@ const {
   default: HelpScoutClient,
   HelpScoutApiError,
   HelpScoutValidationError,
+  isConversationMergeEvent,
   MAX_SEARCH_QUERY_LENGTH,
 } = require("..");
 
@@ -1227,6 +1228,59 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         op: "remove",
         path: "/assignTo",
       });
+    });
+
+    it("identifies only the merge event when a moved message shares its action", async function () {
+      const action = {
+        type: "merged",
+        associatedEntities: { originalConversation: 111 },
+      };
+      const event = { id: 3, type: "lineitem", action };
+      const moved = { id: 2, type: "customer", status: "active", action };
+      const original = { id: 1, type: "customer", status: "active" };
+      const { client } = setupMockClient(async (req, config) => {
+        if (req.url.endsWith("/111/threads")) {
+          throw createAxiosHttpError(config, 404);
+        }
+        if (req.url.endsWith("/111")) {
+          throw createAxiosHttpError(config, 301, {}, {
+            location: "/v3/conversations/222",
+          });
+        }
+        if (req.url.endsWith("/222")) {
+          return createMockResponse(config, { id: 222 });
+        }
+        assert.ok(req.url.endsWith("/222/threads"));
+        return createMockResponse(config, {
+          _embedded: { threads: [event, moved, original] },
+        });
+      });
+
+      await assert.rejects(() => client.getConversationThreads(111), {
+        status: 404,
+      });
+      const current = await client.resolveConversationId(111);
+      const threads = await client.getConversationThreads(current);
+      assert.deepStrictEqual(threads, [event, moved, original]);
+      assert.deepStrictEqual(threads.filter(isConversationMergeEvent), [event]);
+    });
+
+    it("requires a merged action and a usable numeric source ID on a merge event", function () {
+      const line = { type: "lineitem" };
+      const merged = { type: "merged" };
+      for (const action of [
+        undefined,
+        merged,
+        { type: "other", associatedEntities: { originalConversation: 111 } },
+      ]) {
+        assert.strictEqual(isConversationMergeEvent({ ...line, action }), false);
+      }
+      for (const originalConversation of [
+        undefined, null, "111", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        const action = { ...merged, associatedEntities: { originalConversation } };
+        assert.strictEqual(isConversationMergeEvent({ ...line, action }), false);
+      }
     });
 
     it("resolves an unchanged ID and never falls back to the input on errors", async function () {
