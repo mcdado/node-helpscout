@@ -200,10 +200,10 @@ Help Scout's Mailbox API selectively exposes performance-optimized **v3** endpoi
 
 | Endpoint | Method Call | Pagination |
 | --- | --- | --- |
-| `GET /v3/customers` | `list("customers", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
-| `GET /v3/customers/search` | `search("customers", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
-| `GET /v3/conversations` | `list("conversations", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
-| `GET /v3/conversations/search` | `search("conversations", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
+| [`GET /v3/customers`](https://developer.helpscout.com/mailbox-api/endpoints/customers/list-v3/) | `list("customers", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
+| [`GET /v3/customers/search`](https://developer.helpscout.com/mailbox-api/endpoints/customers/search-v3/) | `search("customers", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
+| [`GET /v3/conversations`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list-v3/) | `list("conversations", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
+| [`GET /v3/conversations/search`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/search-v3/) | `search("conversations", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
 | `GET /v3/conversations/{id}` | `getConversation(id, options)`, `resolveConversationId(id)` or `get("conversations", id, embed)` | Single resource |
 | `GET /v3/conversations/{id}/threads` | `getConversationThreads(id, options)`, `list("threads", params, "conversations", id)` or `get("conversations", id, undefined, "threads")` | Page (`page`, `_links.next`) |
 
@@ -264,10 +264,12 @@ Use the public response types with the generic methods. They describe the JSON r
 available through both named type imports and the client namespace.
 
 ```ts
-import type { Conversation, Mailbox, User } from "node-helpscout";
+import type { Conversation, Customer, Mailbox, User } from "node-helpscout";
 
 const conversation = await client.get<Conversation>("conversations", 42, "threads");
-const byNumber = await client.getConversationByNumber<Conversation>(1234);
+const byNumber = await client.getConversationByNumber(1234);
+const customers = await client.list<Customer>("customers", { lastName: "Example" });
+const firstEmail = customers[0]?._embedded?.emails?.[0]?.value;
 const users = await client.listAll<User>("users");
 const inboxes = await client.listAll<Mailbox>("mailboxes");
 const author: HelpScoutClient.ConversationPerson | undefined = conversation.createdBy;
@@ -275,6 +277,13 @@ const author: HelpScoutClient.ConversationPerson | undefined = conversation.crea
 
 In [v3 conversations](https://developer.helpscout.com/mailbox-api/endpoints/conversations/get-v3/) and threads,
 the people shown as authors and assignees are summaries. Their types can include `system_user` and `team`.
+Both resources use `ConversationSource` for `source`. The [v3 thread states](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list-v3/)
+include `review`. The `underreview` spelling in the [v2 thread description](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list/#thread-state)
+is absent from the v3 enumeration. For [tag colors](https://developer.helpscout.com/mailbox-api/endpoints/tags/list/),
+prefer `tag.styles?.default.background.fill` over the deprecated `tag.color`.
+
+Use [`Customer`](https://developer.helpscout.com/mailbox-api/endpoints/customers/get/) for directory reads and
+`ConversationCustomer` for the customer supplied when creating a conversation.
 The [User](https://developer.helpscout.com/mailbox-api/endpoints/users/get/) and
 [Mailbox](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/get/) types describe the v2 resources.
 
@@ -320,8 +329,12 @@ await client.create(
 );
 ```
 
-`create()`, `addNoteToConversation()` and `addReplyToConversation()` return the raw `Resource-ID` header
-or `undefined` when it is absent. Only `createConversation()` also checks `Location`.
+`create()`, `addNoteToConversation()` and `addReplyToConversation()` return `Promise<string | undefined>`.
+The value is the raw `Resource-ID` header, even when it contains only digits. A successful
+[`201 Created`](https://developer.helpscout.com/mailbox-api/overview/status_codes/) with only `Location`
+returns `undefined`. For a [note](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/)
+or a [reply](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/reply/), the ID identifies
+the new **thread**. Only `createConversation()` reads `Location` and returns a numeric **conversation** ID when available.
 
 ## list(), listPage(), and listAll();
 
@@ -345,6 +358,18 @@ const items = await client.list(
 **parentResource:** Optional parent resource name (e.g., `"conversations"`, `"mailboxes"`, `"organizations"`).
 
 **parentResourceId:** Optional parent resource ID.
+
+For known v3 paths, TypeScript checks object filters even with an explicit item type such as
+`list<Conversation>()`. Use a single numeric inbox ID with `customFieldsByIds`, for example
+`{ inboxId: 7, customFieldsByIds: ["12:blue", "34:9"] }`. Use `satisfies HelpScoutClient.ListConversationsParams`
+on a separately constructed filter object to preserve literal types. TypeScript cannot check the contents of
+raw query strings or `URLSearchParams`. The runtime checks for removed parameters and query length still apply.
+Prefer arrays for multiple statuses or IDs so TypeScript checks every entry. For longer comma-separated
+strings it checks only the first and last values.
+
+Custom paths can infer the resource name. When specifying an item type for a path outside the built-in
+list signatures, supply both type arguments, for example `client.list<MyRow, "custom">("custom", { flag: true })`.
+For a dynamic path typed as `string`, `client.list<MyRow, string>(path, params)` accepts generic parameters.
 
 **Examples:**
 
@@ -377,6 +402,11 @@ const threads = await client.list(
 ### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
 
 `listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages.
+
+On [page-based endpoints](https://developer.helpscout.com/mailbox-api/overview/pagination/),
+`links.page?.templated` can mark a URI template such as `.../threads{?page}`. Pagination follows
+the concrete `links.next.href`. The [attachment link change](https://developer.helpscout.com/mailbox-api/changelog/#2026-06-10-removed-deprecated-web-attachment-link)
+removed the old `web` link from thread attachments. Use their `data` or `download` links.
 
 The client rejects malformed pagination links with `FOREIGN_ORIGIN`. If `nextUrl` points outside both configured origins, `fetchNextPage()`, `listAll()` and `searchAll()` raise the same error before requesting that page.
 
@@ -420,6 +450,10 @@ const allOpenConversations = await client.listAll(
 ## search(), searchPage(), and searchAll();
 
 Dedicated wrappers for Help Scout's v3 search endpoints (`GET /v3/conversations/search` and `GET /v3/customers/search`).
+Pass the query as the second argument. Conversation search accepts `cursor`, `embed: "threads"`, `sortField`
+and `sortOrder` as options. Customer search accepts only `cursor`. Put filter conditions in the query.
+When using a direct search path with a list method, include `query` in the parameters, for example
+`client.list("customers/search", { query: "firstName:Alex" })`.
 
 ```js
 // Single page of matching conversations
@@ -686,7 +720,9 @@ lacks a usable conversation ID or the requested array. An empty array is valid.
 `Conversation.status` uses `ConversationStatusValue` (`active`, `pending`, `closed` or `spam`).
 You can pass it directly to a `/status` update. The broader `ConversationStatus` type also includes
 the [list filters](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list-v3/)
-`open` (active and pending) and `all`.
+`open` (active and pending) and `all`. The [Get Conversation table](https://developer.helpscout.com/mailbox-api/endpoints/conversations/get-v3/)
+also lists these two groups. The SDK keeps them separate from the four concrete values shared by
+conversation reads, thread reads and status updates.
 
 Both `getConversation()` and `get("conversations", id, "threads")` preserve `embed=threads` when a
 merge redirects one v3 conversation detail URL to another. An explicit `embed` in the redirect URL
@@ -847,7 +883,9 @@ const base64Data = await client.getAttachmentData(convoId, attachmentId);
 
 ## getConversationByNumber();
 
-Looks up a conversation by its human-readable conversation number (`GET /v3/conversations?number=...&status=all`) with an exact numeric match check, returning the conversation or `null`:
+Looks up a conversation by its human-readable conversation number (`GET /v3/conversations?number=...&status=all`)
+with an exact numeric match check. The default return type is `Promise<Conversation | null>`.
+Use `getConversationByNumber<T>()` for a custom result type.
 
 ```js
 const conversation = await client.getConversationByNumber(42105);

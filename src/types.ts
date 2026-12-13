@@ -83,25 +83,31 @@ export type ConversationSortField =
 
 export type SortOrder = "asc" | "desc";
 
-export interface ListConversationsParams {
-  inboxId?: number | string | Array<number | string>;
-  contactId?: number | string | Array<number | string>;
-  assignedId?: number | string;
-  status?: ConversationStatus | ConversationStatus[] | string;
-  tag?: string | string[];
-  email?: string;
-  number?: number | string;
-  viewId?: string;
+interface ConversationQueryOptions {
+  cursor?: string;
   embed?: "threads";
   sortField?: ConversationSortField;
   sortOrder?: SortOrder;
+}
+
+type NumericParam = number | `${number}`;
+// Arrays check each element. For joined strings, check the first and last values.
+type Csv<T extends string> = `${T},${T}` | `${T},${string},${T}`;
+type IdFilter = NumericParam | NumericParam[] | Csv<`${number}`>;
+export type CustomFieldFilter = `${number}:${string}`;
+
+interface ConversationFilters extends ConversationQueryOptions {
+  contactId?: IdFilter;
+  assignedId?: NumericParam;
+  status?: ConversationStatus | ConversationStatus[] | Csv<ConversationStatus>;
+  tag?: string | string[];
+  email?: string;
+  number?: NumericParam;
+  viewId?: string;
   /** Filter conversations created after this ISO-8601 timestamp. */
   createdSince?: string;
   /** Filter conversations modified after this ISO-8601 timestamp. */
   modifiedSince?: string;
-  /** Filter by custom field IDs (`fieldId:value`). Requires a single `inboxId`. */
-  customFieldsByIds?: string | string[];
-  cursor?: string;
   /** @deprecated Removed in v3. Use `search("conversations", query, ...)` instead. */
   query?: never;
   /** @deprecated Removed in v3. Use `inboxId` instead. */
@@ -112,18 +118,9 @@ export interface ListConversationsParams {
   folder?: never;
   /** @deprecated Removed in v3. Use `cursor`, `listPage()`, `fetchNextPage()`, or `listAll()` instead. */
   page?: never;
-  [key: string]: any;
 }
 
-export interface SearchConversationsParams {
-  cursor?: string;
-  embed?: "threads";
-  sortField?: ConversationSortField;
-  sortOrder?: SortOrder;
-  [key: string]: any;
-}
-
-export interface ListCustomersParams {
+interface CustomerFilters {
   firstName?: string;
   lastName?: string;
   email?: string;
@@ -140,45 +137,72 @@ export interface ListCustomersParams {
   folder?: never;
   /** @deprecated Removed in v3. Use `cursor`, `listPage()`, `fetchNextPage()`, or `listAll()` instead. */
   page?: never;
-  [key: string]: any;
 }
 
-export interface SearchCustomersParams {
-  cursor?: string;
-  [key: string]: any;
-}
+// Reject filters belonging to another endpoint even on variables and spreads
+// that share an otherwise valid field such as cursor.
+type QueryKey =
+  | keyof ConversationFilters
+  | keyof CustomerFilters
+  | "inboxId"
+  | "customFieldsByIds";
+type OnlyParams<P> = P & { [K in Exclude<QueryKey, keyof P>]?: never };
 
-export interface ListThreadsParams {
-  page?: number;
-  [key: string]: any;
-}
+/** Custom field IDs are scoped to exactly one inbox. */
+type InboxFilter =
+  | { inboxId?: IdFilter; customFieldsByIds?: never }
+  | {
+      inboxId: NumericParam | [NumericParam];
+      customFieldsByIds: CustomFieldFilter | CustomFieldFilter[];
+    };
+
+export type ListConversationsParams = OnlyParams<ConversationFilters & InboxFilter>;
+export type ListCustomersParams = OnlyParams<CustomerFilters>;
+export type SearchConversationsParams = OnlyParams<ConversationQueryOptions>;
+export type SearchCustomersParams = OnlyParams<{ cursor?: string }>;
+export type ListThreadsParams = OnlyParams<{ page?: number }>;
 
 export type SearchQueryParams =
   | SearchConversationsParams
   | SearchCustomersParams;
 
-export type QueryParams =
-  | ListConversationsParams
-  | ListCustomersParams
-  | ListThreadsParams
-  | Record<string, any>;
+/** Generic parameters for other resources, including v2 sub-resources. */
+export type QueryParams = Record<string, any>;
 
-export type ListParamsForResource<R extends string> = R extends "conversations"
-  ? ListConversationsParams
-  : R extends "customers"
-    ? ListCustomersParams
-    : QueryParams;
+type TrimSlashes<R extends string> = R extends `/${infer Path}`
+  ? TrimSlashes<Path>
+  : R extends `${infer Path}/`
+    ? TrimSlashes<Path>
+    : R;
+
+interface ListParams {
+  conversations: ListConversationsParams;
+  customers: ListCustomersParams;
+  "conversations/search": OnlyParams<ConversationQueryOptions & { query: string }>;
+  "customers/search": OnlyParams<{ query: string; cursor?: string }>;
+}
+
+export type ListParamsForResource<R extends string> =
+  TrimSlashes<R> extends keyof ListParams
+    ? ListParams[TrimSlashes<R>]
+    : TrimSlashes<R> extends `conversations/${string}/threads`
+      ? ListThreadsParams
+      : QueryParams;
 
 export interface HalLink {
   href: string;
+  /** True when href is a URI template, as on a page-number link. */
+  templated?: boolean;
 }
 
 export interface HalLinks {
   self?: HalLink;
   first?: HalLink;
   prev?: HalLink;
+  previous?: HalLink;
   next?: HalLink;
   last?: HalLink;
+  page?: HalLink;
   [key: string]: HalLink | undefined;
 }
 
@@ -356,8 +380,36 @@ export interface ConversationPerson {
   photoUrl?: string;
 }
 
-interface ConversationSource {
-  type: string;
+/** Source types shared by Get Conversation and List Threads in v3. */
+export type ConversationSourceType =
+  | "api"
+  | "beacon"
+  | "channel"
+  | "chat"
+  | "consumer"
+  | "coreapi"
+  | "csv"
+  | "cvs"
+  | "desk"
+  | "docs"
+  | "email"
+  | "emailfwd"
+  | "heymarket"
+  | "internal"
+  | "jira"
+  | "manual"
+  | "mobile"
+  | "notification"
+  | "orchestration"
+  | "support"
+  | "unknown"
+  | "uservoice"
+  | "web"
+  | "workflows"
+  | "zendesk";
+
+export interface ConversationSource {
+  type: ConversationSourceType;
   via: "user" | "customer";
 }
 
@@ -370,7 +422,7 @@ export interface ThreadAttachmentMetadata {
   width?: number;
   height?: number;
   size?: number;
-  _links?: HalLinks;
+  _links?: HalLinks & { data?: HalLink; download?: HalLink };
 }
 
 /** Entity IDs reported by thread actions. Other keys depend on the action. */
@@ -390,9 +442,11 @@ export interface ConversationThreadAction {
   associatedEntities?: ThreadActionEntities;
 }
 
+export type ThreadState = "bounced" | "draft" | "hidden" | "published" | "review";
+
 interface ConversationThreadBase {
   id: number;
-  state?: "bounced" | "draft" | "hidden" | "published" | "review";
+  state?: ThreadState;
   body?: string;
   action?: ConversationThreadAction;
   source?: ConversationSource;
@@ -448,6 +502,19 @@ export type ConversationMergeEvent = ConversationThread & {
   };
 };
 
+interface TagStyle {
+  background: { fill: string };
+  text: { fill: string };
+}
+
+export interface ConversationTag {
+  id: number;
+  tag: string;
+  /** @deprecated Use styles.default.background.fill when available. */
+  color: string;
+  styles?: { default: TagStyle; dark?: TagStyle };
+}
+
 /** A conversation returned by the v3 get, list and search endpoints. */
 export interface Conversation {
   id: number;
@@ -478,7 +545,7 @@ export interface Conversation {
   userUpdatedAt?: string;
   customerWaitingSince?: { time: string; friendly: string };
   source?: ConversationSource;
-  tags?: Array<{ id: number; color: string; tag: string }>;
+  tags?: ConversationTag[];
   cc?: string[];
   bcc?: string[];
   customFields?: Array<ConversationCustomField & {
@@ -504,6 +571,47 @@ export interface Conversation {
 /** A conversation retrieved with embed=threads. */
 export interface ConversationWithThreads extends Conversation {
   _embedded: { threads: ConversationThread[] };
+}
+
+interface CustomerContact {
+  id: number;
+  value: string;
+  type: string;
+  _links?: HalLinks;
+}
+
+/** Directory entry returned by v3 List/Search Customers and v2 Get Customer. */
+export interface Customer
+  extends Omit<ConversationCustomer, "id" | "email" | "gender"> {
+  id: number;
+  createdAt: string;
+  updatedAt: string;
+  draft?: boolean;
+  /** Responses can use title case even though the request values are lowercase. */
+  gender?: string;
+  _links?: HalLinks;
+  _embedded?: {
+    emails?: CustomerContact[];
+    phones?: CustomerContact[];
+    chats?: CustomerContact[];
+    social_profiles?: CustomerContact[];
+    websites?: Array<Omit<CustomerContact, "type">>;
+    address?: {
+      lines?: string[];
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      country?: string;
+    };
+    properties?: Array<{
+      slug: string;
+      name: string;
+      type: "date" | "dropdown" | "number" | "text" | "url";
+      value?: string;
+      text?: string;
+      source?: { name?: string; [key: string]: unknown };
+    }>;
+  };
 }
 
 /** A Help Scout user returned by /v2/users. */

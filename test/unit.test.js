@@ -354,7 +354,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
 
       const conversations = await client.list("conversations", {
-        inboxId: [100, 200],
+        inboxId: [100],
+        contactId: [10, 20],
         status: ["open", "closed"],
         tag: ["vip", "billing"],
         viewId: "view-uuid-1",
@@ -371,7 +372,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         "https://api.helpscout.net/v3/conversations"
       );
       assert.deepStrictEqual(apiRequests[0].params, {
-        inboxId: "100,200",
+        inboxId: "100",
+        contactId: "10,20",
         status: "open,closed",
         tag: "vip,billing",
         viewId: "view-uuid-1",
@@ -972,6 +974,10 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
     });
 
     it("auto-paginates page-based endpoints (List Threads v3) and exposes page metadata in listPage()", async function () {
+      const pageLink = {
+        href: "https://api.helpscout.net/v3/conversations/10/threads{?page}",
+        templated: true,
+      };
       const { client } = setupMockClient(async (req, config) => {
         if (req.url.includes("page=2")) {
           return createMockResponse(config, {
@@ -990,6 +996,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
             self: {
               href: "https://api.helpscout.net/v3/conversations/10/threads?page=1",
             },
+            page: pageLink,
             next: {
               href: "https://api.helpscout.net/v3/conversations/10/threads?page=2",
             },
@@ -1006,6 +1013,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
       assert.strictEqual(firstPage.hasMore, true);
       assert.strictEqual(firstPage.nextCursor, undefined);
+      assert.deepStrictEqual(firstPage.links.page, pageLink);
+      assert.strictEqual(firstPage.nextUrl, firstPage.links.next.href);
       assert.deepStrictEqual(firstPage.page, {
         size: 1,
         totalElements: 2,
@@ -1730,19 +1739,26 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         assert.deepStrictEqual(apiRequests[0].data, body);
       });
 
-      it("keeps the raw Resource-ID contract for create() and notes even with Location", async function () {
-        for (const resourceId of [undefined, "701"]) {
+      it("returns only the raw Resource-ID from create(), notes and replies", async function () {
+        for (const resourceId of [undefined, "00701", "opaque-id", ""]) {
           const { client, apiRequests } = setupMockClient(async (_req, config) =>
-            createMockResponse(config, {}, 201, {
-              "Resource-ID": resourceId,
+            createMockResponse(config, { threadIds: [999] }, 201, {
+              ...(resourceId === undefined ? {} : { "ReSoUrCe-Id": resourceId }),
               Location: "/v2/conversations/123",
             })
           );
           const created = await client.create("conversations", payload);
           const note = await client.addNoteToConversation(55, "Note");
+          const reply = await client.addReplyToConversation(55, {
+            customer: { id: 42 },
+            text: "Reply",
+          });
           assert.strictEqual(created, resourceId);
           assert.strictEqual(note, resourceId);
-          assert.strictEqual(apiRequests.length, 2);
+          assert.strictEqual(reply, resourceId);
+          assert.deepStrictEqual(apiRequests.map((req) => req.method), [
+            "POST", "POST", "POST",
+          ]);
         }
       });
 

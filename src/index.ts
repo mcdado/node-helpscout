@@ -82,6 +82,72 @@ interface ResolvedGetEndpoint {
   hasSubResourceId: boolean;
 }
 
+type QueryInput<P> = P | string | URLSearchParams;
+type ListCall<R extends string, P = Types.ListParamsForResource<R>> = [
+  resource: R,
+  ...params: [P] extends [{ query: string }]
+    ? [queryParams: QueryInput<P>]
+    : [queryParams?: QueryInput<P> | null],
+  parentResource?: undefined,
+  parentResourceId?: undefined,
+];
+
+type ChildListCall<R extends string, P, Parent extends string = string> = [
+  resource: R,
+  queryParams: QueryInput<P> | null | undefined,
+  parentResource: Parent,
+  parentResourceId: string | number,
+];
+
+// TypeScript stops inferring R when only T is supplied. In that case keep
+// each routed resource paired with its own parameters, including /search.
+type Path<R extends string> = `${"" | "/"}${R}${"" | "/"}`;
+type V2Resource =
+  | "customer-properties"
+  | "mailboxes"
+  | "organizations"
+  | "tags"
+  | "teams"
+  | "users"
+  | "webhooks"
+  | "workflows";
+type V2ListPath =
+  | V2Resource
+  | `${V2Resource}/${string}`
+  | `customers/${number}/${string}`;
+type V3ListResource =
+  | Types.SearchResource
+  | `${Types.SearchResource}/search`
+  | `conversations/${string}/threads`;
+
+type KnownListArguments =
+  | { [K in V3ListResource]: ListCall<Path<K>> }[V3ListResource]
+  | ListCall<Path<V2ListPath>>
+  | ChildListCall<Path<"threads">, Types.ListThreadsParams, Path<"conversations">>
+  | ChildListCall<string, Types.QueryParams, Path<V2Resource | "customers">>;
+
+type ListArguments<R extends string> = [R] extends [never]
+  ? KnownListArguments
+  : R extends string
+    ? ListCall<R> | ChildListCall<
+        R,
+        R extends Path<"threads"> ? Types.ListThreadsParams : Types.QueryParams
+      >
+    : never;
+
+// Only cursor is common to both endpoints when the resource is a union.
+type SearchArguments =
+  | [
+      resource: "conversations",
+      query: string,
+      queryParams?: Types.SearchConversationsParams,
+    ]
+  | [
+      resource: Types.SearchResource,
+      query: string,
+      queryParams?: Types.SearchCustomersParams,
+    ];
+
 function normalizeBaseUrl(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
 }
@@ -1120,12 +1186,13 @@ class HelpScoutClient {
     return res;
   }
 
+  /** Raw Resource-ID header, if present. Location is only used by createConversation(). */
   async create(
     resource: string,
     data: any,
     parentResource?: string,
     parentResourceId?: string | number
-  ): Promise<any> {
+  ): Promise<string | undefined> {
     const parentSegment = this.#buildParentSegment(
       parentResource,
       parentResourceId
@@ -1175,26 +1242,8 @@ class HelpScoutClient {
     );
   }
 
-  async listPage<T = any>(
-    resource: string,
-    queryParams:
-      | HelpScoutClient.QueryParams
-      | string
-      | URLSearchParams
-      | null
-      | undefined,
-    parentResource: string,
-    parentResourceId: string | number
-  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
-  async listPage<T = any, R extends string = string>(
-    resource: R,
-    queryParams?:
-      | HelpScoutClient.ListParamsForResource<R>
-      | string
-      | URLSearchParams
-      | null,
-    parentResource?: undefined,
-    parentResourceId?: undefined
+  async listPage<T = any, R extends string = never>(
+    ...args: ListArguments<R>
   ): Promise<HelpScoutClient.PaginatedResponse<T>>;
   async listPage<T = any>(
     resource: string,
@@ -1212,26 +1261,8 @@ class HelpScoutClient {
     return await this.#fetchPage<T>(endpoint.url, endpoint.embeddedKey, params);
   }
 
-  async list<T = any>(
-    resource: string,
-    queryParams:
-      | HelpScoutClient.QueryParams
-      | string
-      | URLSearchParams
-      | null
-      | undefined,
-    parentResource: string,
-    parentResourceId: string | number
-  ): Promise<T[]>;
-  async list<T = any, R extends string = string>(
-    resource: R,
-    queryParams?:
-      | HelpScoutClient.ListParamsForResource<R>
-      | string
-      | URLSearchParams
-      | null,
-    parentResource?: undefined,
-    parentResourceId?: undefined
+  async list<T = any, R extends string = never>(
+    ...args: ListArguments<R>
   ): Promise<T[]>;
   async list<T = any>(
     resource: string,
@@ -1241,38 +1272,18 @@ class HelpScoutClient {
   ): Promise<T[]> {
     const page =
       parentResource !== undefined && parentResourceId !== undefined
-        ? await this.listPage<T>(
+        ? await this.listPage<T, string>(
             resource,
             queryParams,
             parentResource,
             parentResourceId
           )
-        : await this.listPage<T>(resource, queryParams);
+        : await this.listPage<T, string>(resource, queryParams);
     return page.items;
   }
 
-  async listAll<T = any>(
-    resource: string,
-    queryParams:
-      | HelpScoutClient.QueryParams
-      | string
-      | URLSearchParams
-      | null
-      | undefined,
-    parentResource: string,
-    parentResourceId: string | number,
-    options?: HelpScoutClient.PaginationOptions
-  ): Promise<T[]>;
-  async listAll<T = any, R extends string = string>(
-    resource: R,
-    queryParams?:
-      | HelpScoutClient.ListParamsForResource<R>
-      | string
-      | URLSearchParams
-      | null,
-    parentResource?: undefined,
-    parentResourceId?: undefined,
-    options?: HelpScoutClient.PaginationOptions
+  async listAll<T = any, R extends string = never>(
+    ...args: [...ListArguments<R>, options?: HelpScoutClient.PaginationOptions]
   ): Promise<T[]>;
   async listAll<T = any>(
     resource: string,
@@ -1314,19 +1325,7 @@ class HelpScoutClient {
   }
 
   async searchPage<T = any>(
-    resource: "conversations",
-    query: string,
-    queryParams?: HelpScoutClient.SearchConversationsParams
-  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
-  async searchPage<T = any>(
-    resource: "customers",
-    query: string,
-    queryParams?: HelpScoutClient.SearchCustomersParams
-  ): Promise<HelpScoutClient.PaginatedResponse<T>>;
-  async searchPage<T = any>(
-    resource: HelpScoutClient.SearchResource,
-    query: string,
-    queryParams?: HelpScoutClient.SearchQueryParams
+    ...args: SearchArguments
   ): Promise<HelpScoutClient.PaginatedResponse<T>>;
   async searchPage<T = any>(
     resource: HelpScoutClient.SearchResource,
@@ -1341,47 +1340,18 @@ class HelpScoutClient {
     return await this.#fetchPage<T>(url, resource, mergedParams);
   }
 
-  async search<T = any>(
-    resource: "conversations",
-    query: string,
-    queryParams?: HelpScoutClient.SearchConversationsParams
-  ): Promise<T[]>;
-  async search<T = any>(
-    resource: "customers",
-    query: string,
-    queryParams?: HelpScoutClient.SearchCustomersParams
-  ): Promise<T[]>;
+  async search<T = any>(...args: SearchArguments): Promise<T[]>;
   async search<T = any>(
     resource: HelpScoutClient.SearchResource,
     query: string,
-    queryParams?: HelpScoutClient.SearchQueryParams
-  ): Promise<T[]>;
-  async search<T = any>(
-    resource: HelpScoutClient.SearchResource,
-    query: string,
-    queryParams?: HelpScoutClient.SearchQueryParams
+    queryParams?: { cursor?: string }
   ): Promise<T[]> {
     const page = await this.searchPage<T>(resource, query, queryParams);
     return page.items;
   }
 
   async searchAll<T = any>(
-    resource: "conversations",
-    query: string,
-    queryParams?: HelpScoutClient.SearchConversationsParams,
-    options?: HelpScoutClient.PaginationOptions
-  ): Promise<T[]>;
-  async searchAll<T = any>(
-    resource: "customers",
-    query: string,
-    queryParams?: HelpScoutClient.SearchCustomersParams,
-    options?: HelpScoutClient.PaginationOptions
-  ): Promise<T[]>;
-  async searchAll<T = any>(
-    resource: HelpScoutClient.SearchResource,
-    query: string,
-    queryParams?: HelpScoutClient.SearchQueryParams,
-    options?: HelpScoutClient.PaginationOptions
+    ...args: [...SearchArguments, options?: HelpScoutClient.PaginationOptions]
   ): Promise<T[]>;
   async searchAll<T = any>(
     resource: HelpScoutClient.SearchResource,
@@ -1617,11 +1587,12 @@ class HelpScoutClient {
     return res.data.data;
   }
 
+  /** Raw Resource-ID of the new note thread, if returned. */
   async addNoteToConversation(
     conversationId: string | number,
     text: string,
     options?: HelpScoutClient.AddNoteOptions
-  ): Promise<any> {
+  ): Promise<string | undefined> {
     const payload: Record<string, any> = { text };
     if (options) {
       const keys = Object.keys(options);
@@ -1641,10 +1612,11 @@ class HelpScoutClient {
     );
   }
 
+  /** Raw Resource-ID of the new reply thread, if returned. */
   async addReplyToConversation(
     conversationId: string | number,
     payload: HelpScoutClient.ReplyPayload
-  ): Promise<any> {
+  ): Promise<string | undefined> {
     return await this.create(
       "reply",
       payload,
@@ -1653,9 +1625,9 @@ class HelpScoutClient {
     );
   }
 
-  async getConversationByNumber<T = any>(
+  async getConversationByNumber<T = HelpScoutClient.Conversation>(
     number: number | string,
-    queryParams?: Omit<HelpScoutClient.ListConversationsParams, "number">
+    queryParams?: HelpScoutClient.ListConversationsParams & { number?: never }
   ): Promise<T | null> {
     const trimmed = typeof number === "string" ? number.trim() : number;
     const targetNumber = Number(trimmed);
@@ -1708,8 +1680,10 @@ namespace HelpScoutClient {
   export type ConversationStatusValue = Types.ConversationStatusValue;
   export type CreateConversationStatus = Types.CreateConversationStatus;
   export type ThreadStatus = Types.ThreadStatus;
+  export type ThreadState = Types.ThreadState;
   export type ConversationSortField = Types.ConversationSortField;
   export type SortOrder = Types.SortOrder;
+  export type CustomFieldFilter = Types.CustomFieldFilter;
   export type ListConversationsParams = Types.ListConversationsParams;
   export type SearchConversationsParams = Types.SearchConversationsParams;
   export type ListCustomersParams = Types.ListCustomersParams;
@@ -1737,6 +1711,9 @@ namespace HelpScoutClient {
   export type CreateConversationPayload = Types.CreateConversationPayload;
   export type UpdateConversationPayload = Types.UpdateConversationPayload;
   export type ConversationPerson = Types.ConversationPerson;
+  export type ConversationSource = Types.ConversationSource;
+  export type ConversationSourceType = Types.ConversationSourceType;
+  export type ConversationTag = Types.ConversationTag;
   export type ThreadAttachmentMetadata = Types.ThreadAttachmentMetadata;
   export type ThreadActionEntities = Types.ThreadActionEntities;
   export type ConversationThreadAction = Types.ConversationThreadAction;
@@ -1744,6 +1721,7 @@ namespace HelpScoutClient {
   export type ConversationMergeEvent = Types.ConversationMergeEvent;
   export type Conversation = Types.Conversation;
   export type ConversationWithThreads = Types.ConversationWithThreads;
+  export type Customer = Types.Customer;
   export type User = Types.User;
   export type Mailbox = Types.Mailbox;
   export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
@@ -1769,8 +1747,10 @@ export type {
   ConversationStatusValue,
   CreateConversationStatus,
   ThreadStatus,
+  ThreadState,
   ConversationSortField,
   SortOrder,
+  CustomFieldFilter,
   ListConversationsParams,
   SearchConversationsParams,
   ListCustomersParams,
@@ -1797,6 +1777,9 @@ export type {
   CreateConversationPayload,
   UpdateConversationPayload,
   ConversationPerson,
+  ConversationSource,
+  ConversationSourceType,
+  ConversationTag,
   ThreadAttachmentMetadata,
   ThreadActionEntities,
   ConversationThreadAction,
@@ -1804,6 +1787,7 @@ export type {
   ConversationMergeEvent,
   Conversation,
   ConversationWithThreads,
+  Customer,
   User,
   Mailbox,
   HelpScoutValidationErrorCode,
