@@ -19,11 +19,31 @@ client.listAll<Customer>("customers", undefined, "", "", { maxPages: 1 });
 // Keep dynamic resource names and opaque IDs usable for extensions.
 client.create("items", {}, parent, id);
 client.updatePut("address", "", { city: "Rome" }, "customers", "007");
+client.delete("address", "", "customers", "007");
 client.updatePatch("items", 7, {}, parent, "opaque-id");
 client.delete("emails", 7, "/customers/", 12);
 client.list("items", { custom: true }, parent, id);
 client.listPage("threads", { page: 1 }, "conversations", id);
 client.listAll<Customer>("customers", undefined, "organizations", id, { maxPages: 1 });
+
+// A wrapper forwards the pair as one rest tuple, for writes and for lists.
+type Parent = [] | [name: string, id: string | number];
+const remove = (resource: string, resourceId: number, ...pair: Parent) =>
+  client.delete(resource, resourceId, ...pair);
+const add = (resource: string, data: unknown, ...pair: Parent) =>
+  client.create(resource, data, ...pair);
+const list = (resource: string, ...pair: Parent) =>
+  client.list(resource, undefined, ...pair);
+list("customers");
+list("customers", "organizations", 12);
+remove("emails", 7, "customers", 12);
+remove("customers", 7);
+const added: Promise<string | undefined> = add("notes", { text: "Note" }, "conversations", id);
+// @ts-expect-error The tuple keeps the pair complete.
+remove("emails", 7, "customers");
+const forward = (resource: string, resourceId: number, name?: string, parentId?: number) =>
+  // @ts-expect-error Two optional parameters cannot be passed on as a pair.
+  client.updatePatch(resource, resourceId, {}, name, parentId);
 
 // @ts-expect-error An ID alone must never select a top-level write.
 client.delete("customers", 7, undefined, 12);
@@ -43,6 +63,12 @@ client.updatePut("emails", 7, {}, "customers", "");
 client.updatePatch("emails", 7, {}, "customers", maybeId);
 // @ts-expect-error A parent name cannot be null.
 client.updatePatch("emails", 7, {}, null, 12);
+// @ts-expect-error Two nulls cannot select a top-level write.
+client.delete("customers", 7, null, null);
+// @ts-expect-error Only the query can be null when skipping to pagination options.
+client.listAll("customers", null, null, null, { maxPages: 1 });
+// @ts-expect-error A resource ID is required for a customer email.
+client.delete("emails", undefined, "customers", 12);
 // @ts-expect-error The empty placeholders must match.
 client.create("customers", {}, "", undefined);
 

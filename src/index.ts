@@ -239,16 +239,42 @@ function resourceIdSegment(
   });
 }
 
-/** Keep opaque string IDs while rejecting invalid runtime values. */
-function requireId(id: unknown, field: string): void {
-  if (typeof id === "string" ? id.trim() === "" : !Number.isFinite(id)) {
+/**
+ * True when the URL parser would read a path segment as syntax: a separator,
+ * a query, a fragment or a dot segment, which it also accepts as %2e.
+ */
+function altersPath(segment: string): boolean {
+  return /[/\\?#]/.test(segment) || /^(?:\.|%2e){1,2}$/i.test(segment);
+}
+
+/**
+ * Keep opaque string IDs while rejecting invalid runtime values and any that
+ * would send the request to another path. Returns the trimmed segment.
+ */
+function requireId(id: unknown, field: string): string {
+  const segment =
+    typeof id === "string" ? id.trim() : Number.isFinite(id) ? String(id) : "";
+  if (segment === "" || altersPath(segment)) {
     throw new HelpScoutValidationError({
       code: "INVALID_RESOURCE_ID",
       field,
       message: `A valid ${field} is required`,
     });
   }
+  return segment;
 }
+
+// These routes act on the named resource itself, with no trailing item ID.
+const WRITES_WITHOUT_ITEM_ID = [
+  { methods: ["PUT", "DELETE"], path: /^customers\/[^/]+\/address$/ },
+  { methods: ["PATCH"], path: /^customers\/[^/]+\/properties$/ },
+  { methods: ["PUT"], path: /^conversations\/[^/]+\/(tags|fields)$/ },
+  { methods: ["PUT"], path: /^mailboxes\/[^/]+\/routing$/ },
+  {
+    methods: ["PATCH", "DELETE"],
+    path: /^conversations\/[^/]+\/threads\/[^/]+\/schedule$/,
+  },
+];
 
 function getLastSegment(path: string): string {
   const parts = path.split("/");
@@ -872,22 +898,49 @@ class HelpScoutClient {
     name?: string,
     id?: string | number,
   ]): { name: string; segment: string } {
+    // An explicit null pair must never turn a nested request into a top-level one.
     if (
       (parentResource === undefined && parentResourceId === undefined) ||
       (parentResource === "" && parentResourceId === "")
     ) {
       return { name: "", segment: "" };
     }
-    if (typeof parentResource !== "string" || /^[\s/]*$/.test(parentResource)) {
+    const name =
+      typeof parentResource === "string"
+        ? parentResource.replace(/^[\s/]+|[\s/]+$/g, "")
+        : "";
+    // Inner slashes may nest the parent, but no part may act as path syntax.
+    if (name === "" || name.split("/").some(altersPath)) {
       throw new HelpScoutValidationError({
         code: "UNSUPPORTED_PARAMETER",
         field: "parentResource",
         message: "Provide a valid parentResource with parentResourceId or omit both",
       });
     }
-    requireId(parentResourceId, "parentResourceId");
-    const name = normalizeSegment(parentResource);
-    return { name, segment: `${name}/${parentResourceId}/` };
+    const id = requireId(parentResourceId, "parentResourceId");
+    return { name, segment: `${name}/${id}/` };
+  }
+
+  #resolveWriteEndpoint(
+    method: "PUT" | "PATCH" | "DELETE",
+    resource: string,
+    resourceId: string | number,
+    parent: ParentArguments<string, string | number>
+  ): string {
+    const { segment } = this.#resolveParent(parent);
+    const path = segment + normalizeSegment(resource);
+    // Older JavaScript callers also omit the ID with undefined on PUT.
+    if (
+      (resourceId === "" || (method === "PUT" && resourceId === undefined)) &&
+      !path.split("/").some(altersPath) &&
+      WRITES_WITHOUT_ITEM_ID.some(
+        (route) => route.methods.includes(method) && route.path.test(path)
+      )
+    ) {
+      return this.options.baseUrl + path;
+    }
+    const id = requireId(resourceId, "resourceId");
+    return `${this.options.baseUrl}${path}/${id}`;
   }
 
   #normalizeQueryParams(
@@ -1027,6 +1080,7 @@ class HelpScoutClient {
     subResourceId?: string | number
   ): ResolvedGetEndpoint {
     const normalizedResource = normalizeSegment(resource);
+    const id = requireId(resourceId, "resourceId");
     const normalizedSubResource =
       subResource !== undefined ? normalizeSegment(subResource) : "";
     const hasSubResource = normalizedSubResource !== "";
@@ -1047,12 +1101,12 @@ class HelpScoutClient {
 
     const subResourcePath = hasSubResource
       ? hasSubResourceId
-        ? `/${normalizedSubResource}/${subResourceId}`
+        ? `/${normalizedSubResource}/${requireId(subResourceId, "subResourceId")}`
         : `/${normalizedSubResource}`
       : "";
 
     return {
-      url: `${baseUrl}${normalizedResource}/${resourceId}${subResourcePath}`,
+      url: `${baseUrl}${normalizedResource}/${id}${subResourcePath}`,
       normalizedSubResource,
       hasSubResource,
       hasSubResourceId,
@@ -1475,16 +1529,8 @@ class HelpScoutClient {
     data: any,
     ...parent: ParentArguments<Name, Id>
   ): Promise<void> {
-    const { segment } = this.#resolveParent(parent);
-    const normalizedResource = normalizeSegment(resource);
-    const idSegment =
-      resourceId !== undefined && resourceId !== "" ? `/${resourceId}` : "";
-
-    await this.sendApiRequest(
-      "PUT",
-      `${this.options.baseUrl}${segment}${normalizedResource}${idSegment}`,
-      data
-    );
+    const url = this.#resolveWriteEndpoint("PUT", resource, resourceId, parent);
+    await this.sendApiRequest("PUT", url, data);
   }
 
   async updatePatch<Name extends string, Id extends string | number>(
@@ -1493,14 +1539,8 @@ class HelpScoutClient {
     data: any,
     ...parent: ParentArguments<Name, Id>
   ): Promise<void> {
-    const { segment } = this.#resolveParent(parent);
-    const normalizedResource = normalizeSegment(resource);
-
-    await this.sendApiRequest(
-      "PATCH",
-      `${this.options.baseUrl}${segment}${normalizedResource}/${resourceId}`,
-      data
-    );
+    const url = this.#resolveWriteEndpoint("PATCH", resource, resourceId, parent);
+    await this.sendApiRequest("PATCH", url, data);
   }
 
   async delete<Name extends string, Id extends string | number>(
@@ -1508,13 +1548,8 @@ class HelpScoutClient {
     resourceId: string | number,
     ...parent: ParentArguments<Name, Id>
   ): Promise<void> {
-    const { segment } = this.#resolveParent(parent);
-    const normalizedResource = normalizeSegment(resource);
-
-    await this.sendApiRequest(
-      "DELETE",
-      `${this.options.baseUrl}${segment}${normalizedResource}/${resourceId}`
-    );
+    const url = this.#resolveWriteEndpoint("DELETE", resource, resourceId, parent);
+    await this.sendApiRequest("DELETE", url);
   }
 
   /** Fetch the current v3 conversation, following merge redirects. */
@@ -1602,12 +1637,12 @@ class HelpScoutClient {
     conversationId: string | number,
     attachmentId: string | number
   ): Promise<string> {
-    requireId(conversationId, "conversationId");
-    requireId(attachmentId, "attachmentId");
+    const conversation = requireId(conversationId, "conversationId");
+    const attachment = requireId(attachmentId, "attachmentId");
 
     const res = await this.sendApiRequest(
       "GET",
-      `${this.options.baseUrl}conversations/${conversationId}/attachments/${attachmentId}/data`
+      `${this.options.baseUrl}conversations/${conversation}/attachments/${attachment}/data`
     );
 
     if (typeof res.data?.data !== "string") {
@@ -1625,7 +1660,7 @@ class HelpScoutClient {
     text: string,
     options?: HelpScoutClient.AddNoteOptions
   ): Promise<string | undefined> {
-    requireId(conversationId, "conversationId");
+    const conversation = requireId(conversationId, "conversationId");
     const payload: Record<string, any> = { text };
     if (options) {
       const keys = Object.keys(options);
@@ -1637,12 +1672,7 @@ class HelpScoutClient {
       }
     }
 
-    return await this.create(
-      "notes",
-      payload,
-      "conversations",
-      conversationId
-    );
+    return await this.create("notes", payload, "conversations", conversation);
   }
 
   /** Raw Resource-ID of the new reply thread, if returned. */
@@ -1650,13 +1680,8 @@ class HelpScoutClient {
     conversationId: string | number,
     payload: HelpScoutClient.ReplyPayload
   ): Promise<string | undefined> {
-    requireId(conversationId, "conversationId");
-    return await this.create(
-      "reply",
-      payload,
-      "conversations",
-      conversationId
-    );
+    const conversation = requireId(conversationId, "conversationId");
+    return await this.create("reply", payload, "conversations", conversation);
   }
 
   async getConversationByNumber<T = HelpScoutClient.Conversation>(

@@ -315,14 +315,20 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           "INVALID_RESOURCE_ID", "parentResourceId", /valid parentResourceId/
         );
         const invalidNames = [undefined, "", null, false, 0, 23, {}, [], "  ", "///", "/ /", " / "];
+        // A URL parser would read these as path syntax and change the target.
+        invalidNames.push("..", ".", "%2E%2e", "customers/..", "../customers", "#", "a?b", "a\\b");
         for (const parent of invalidNames) {
           await assert.rejects(() => client[method](...args, parent, 12), invalidParent);
         }
+        await assert.rejects(() => client[method](...args, null, null), invalidParent);
         await assert.rejects(() => client[method](...args, undefined, "id"), invalidParent);
         await assert.rejects(() => client[method](...args, undefined, ""), invalidParent);
         await assert.rejects(() => client[method](...args, ""), invalidParent);
         await assert.rejects(() => client[method](...args, "organizations"), invalidId);
         for (const id of [undefined, null, "", "  ", false, {}, [12], NaN, Infinity]) {
+          await assert.rejects(() => client[method](...args, "organizations", id), invalidId);
+        }
+        for (const id of ["..", " . ", "%2e%2E", ".%2e", "12/..", "12/34", "#", "12?x", "12\\.."]) {
           await assert.rejects(() => client[method](...args, "organizations", id), invalidId);
         }
         assert.strictEqual(authRequests.length, 0);
@@ -339,12 +345,44 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       await client.list("customers");
       await client.listPage("customers", undefined, "", "");
       await client.listAll("customers", undefined, undefined, undefined, { maxPages: 1 });
+      await client.listAll("customers", null, "", "", { maxPages: 1 });
       assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
         "/v2/customers",
         "/v2/customers/7",
         "/v3/customers",
         "/v3/customers",
         "/v3/customers",
+        "/v3/customers",
+      ]);
+    });
+
+    it("rejects null mixed with another placeholder", async function () {
+      const { client, apiRequests } = setupMockClient();
+      const invalidParent = validationError(
+        "UNSUPPORTED_PARAMETER", "parentResource", /parentResource/
+      );
+      for (const pair of [[null], [null, undefined], [null, ""], [undefined, null], ["", null]]) {
+        await assert.rejects(() => client.delete("customers", 7, ...pair), invalidParent);
+        await assert.rejects(() => client.list("customers", undefined, ...pair), invalidParent);
+      }
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("trims padded parent names and IDs and keeps dotted or nested names", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { _embedded: { items: [] } }, 201)
+      );
+      await client.delete("emails", 7, " /customers/ ", " 12 ");
+      await client.create("items", {}, "extension/v1.2", "id.with..dots");
+      await client.addNoteToConversation(" 55 ", "Note");
+      await client.addReplyToConversation("\t55\n", { customer: { id: 42 }, text: "Reply" });
+      await client.list("items", undefined, "extension", "%2e%2e-suffix");
+      assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
+        "/v2/customers/12/emails/7",
+        "/v2/extension/v1.2/id.with..dots/items",
+        "/v2/conversations/55/notes",
+        "/v2/conversations/55/reply",
+        "/v2/extension/%2e%2e-suffix/items",
       ]);
     });
 
@@ -362,6 +400,111 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         "/v3/conversations/0055/threads",
         "/v2/organizations/7/customers",
       ]);
+    });
+  });
+
+  describe("Resource ID path segments", function () {
+    const invalidIds = [
+      undefined, null, "", "  ", false, {}, [12], NaN, Infinity,
+      ".", "..", " .. ", "%2e", ".%2E", "%2e.", "%2E%2e",
+      "12/..", "12/34", "12\\34", "12?x", "12#fragment",
+    ];
+
+    for (const [method, args] of [
+      ["get", (id) => ["customers", id]],
+      ["updatePut", (id) => ["emails", id, {}, "customers", 12]],
+      ["updatePatch", (id) => ["emails", id, {}, "customers", 12]],
+      ["delete", (id) => ["emails", id, "customers", 12]],
+    ]) {
+      it(`rejects invalid resourceId in ${method}() before authentication`, async function () {
+        const { client, authRequests, apiRequests } = setupMockClient();
+        client.authenticate = async () => assert.fail("Unexpected authentication");
+        for (const id of invalidIds) {
+          await assert.rejects(
+            () => client[method](...args(id)),
+            validationError("INVALID_RESOURCE_ID", "resourceId", /valid resourceId/)
+          );
+        }
+        assert.strictEqual(authRequests.length, 0);
+        assert.strictEqual(apiRequests.length, 0);
+      });
+    }
+
+    it("validates a supplied subResourceId before authentication", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      for (const id of invalidIds) {
+        if (id === undefined || id === "") continue;
+        await assert.rejects(
+          () => client.get("customers", 12, undefined, "emails", id),
+          validationError("INVALID_RESOURCE_ID", "subResourceId", /valid subResourceId/)
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("preserves opaque IDs and the optional sub-resource ID", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {})
+      );
+      await client.get("mailboxes", " 007 ", undefined, "views", " v1.2 ");
+      await client.get("conversations", " 42 ", undefined, "threads", "");
+      await client.updatePut("emails", " 007 ", {}, "customers", 12);
+      await client.updatePatch("custom", "id.with..dots", {});
+      await client.delete("emails", " email-1 ", "customers", 12);
+      assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
+        "/v2/mailboxes/007/views/v1.2",
+        "/v3/conversations/42/threads",
+        "/v2/customers/12/emails/007",
+        "/v2/custom/id.with..dots",
+        "/v2/customers/12/emails/email-1",
+      ]);
+    });
+
+    it("omits a child ID only on routes that end in the resource name", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {}, 204)
+      );
+      await client.updatePut("/address/", "", { city: "Rome" }, "/customers/", 12);
+      await client.delete("address", "", "customers", 12);
+      await client.updatePut("tags", "", { tags: [] }, "conversations", 42);
+      await client.updatePut("conversations/42/fields", "", { fields: [] });
+      await client.updatePatch("properties", "", [], "customers", 12);
+      await client.updatePut("routing", "", {}, "mailboxes", 3);
+      await client.updatePatch("schedule", "", {}, "conversations/42/threads", 5);
+      await client.delete("schedule", "", "conversations/42/threads", 5);
+      await client.updatePut("address", undefined, {}, "customers", 12);
+      assert.deepStrictEqual(apiRequests.map((req) => [req.method, new URL(req.url).pathname]), [
+        ["PUT", "/v2/customers/12/address"],
+        ["DELETE", "/v2/customers/12/address"],
+        ["PUT", "/v2/conversations/42/tags"],
+        ["PUT", "/v2/conversations/42/fields"],
+        ["PATCH", "/v2/customers/12/properties"],
+        ["PUT", "/v2/mailboxes/3/routing"],
+        ["PATCH", "/v2/conversations/42/threads/5/schedule"],
+        ["DELETE", "/v2/conversations/42/threads/5/schedule"],
+        ["PUT", "/v2/customers/12/address"],
+      ]);
+    });
+
+    it("does not generalize the address exception to missing or unsafe IDs", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      for (const call of [
+        () => client.updatePut("customers", "", {}),
+        () => client.delete("address", ""),
+        () => client.delete("address", "", "organizations", 12),
+        () => client.delete("customers/12#ignored/address", ""),
+        () => client.updatePatch("address", "", {}, "customers", 12),
+        () => client.updatePut("address", "..", {}, "customers", 12),
+        () => client.delete("address", "%2e%2e", "customers", 12),
+      ]) {
+        await assert.rejects(
+          call,
+          validationError("INVALID_RESOURCE_ID", "resourceId", /valid resourceId/)
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
     });
   });
 
@@ -1777,7 +1920,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         () => client.getAttachmentData("", 222),
         validationError("INVALID_RESOURCE_ID", "conversationId", /valid conversationId/)
       );
-      for (const id of ["", false, {}, Infinity]) {
+      for (const id of ["", false, {}, Infinity, "..", "224/..", "224?x", "#"]) {
         await assert.rejects(
           () => client.getAttachmentData(111, id),
           validationError("INVALID_RESOURCE_ID", "attachmentId", /valid attachmentId/)
@@ -1872,7 +2015,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         const { client, authRequests, apiRequests } = setupMockClient();
         client.authenticate = async () => assert.fail("Unexpected authentication");
         const reply = { customer: { id: 42 }, text: "Reply" };
-        for (const id of [undefined, null, "", "  ", false, {}, NaN]) {
+        for (const id of [undefined, null, "", "  ", false, {}, NaN, "..", "%2E%2E", "55/..", "55#"]) {
           for (const call of [
             () => client.addNoteToConversation(id, "Note"),
             () => client.addReplyToConversation(id, reply),

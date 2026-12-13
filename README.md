@@ -134,7 +134,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl` or `parentResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a list or write call received an invalid parent name or an ID without a parent name. The message lists removed parameters in SDK validation order. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
-| `INVALID_RESOURCE_ID` | `conversationId`, `threadId`, `attachmentId` or `parentResourceId` | A list or write call received a parent name without a valid ID, or `getAttachmentData()`, `addNoteToConversation()` or `addReplyToConversation()` received an invalid ID. These IDs must be non-blank strings or finite numbers. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
+| `INVALID_RESOURCE_ID` | `resourceId`, `subResourceId`, `parentResourceId`, `conversationId`, `threadId` or `attachmentId` | A required ID is missing or fails the [resource ID checks](#resource-ids). `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
@@ -305,14 +305,52 @@ await client.delete("emails", 7, "customers", 12);             // /v2/customers/
 ```
 
 For top-level calls, `undefined, undefined` and the legacy pair `"", ""` are valid placeholders.
-Use `undefined, undefined` to reach the fifth argument of `listAll()`. Mixing these placeholders
-or supplying an ID alone raises `UNSUPPORTED_PARAMETER` on `parentResource`. A parent name
+Use `undefined, undefined` to reach the fifth argument of `listAll()`. Passing `null, null`, mixing
+the placeholders or supplying an ID alone raises `UNSUPPORTED_PARAMETER` on `parentResource`. A parent name
 without a valid ID raises `INVALID_RESOURCE_ID` on `parentResourceId`.
 
 With strict null checks, TypeScript checks that the arguments are paired. It can also reject
 empty string literals when it infers the parent arguments. Strings from variables and calls
 with explicit type arguments still need runtime checks. The SDK validates the pair before
 authentication, including names made up entirely of slashes or whitespace.
+
+To forward both arguments from a TypeScript wrapper, use a rest tuple. Two independent
+optional parameters could leave the pair incomplete.
+
+```ts
+const remove = (resource: string, id: number, ...parent: [] | [name: string, id: string | number]) =>
+  client.delete(resource, id, ...parent);
+```
+
+## Resource IDs
+
+The generic methods accept finite numbers and non-blank strings as IDs. Each ID must fit
+in a single URL path segment. A value like `..` could otherwise direct a request to the
+parent resource. The SDK trims surrounding whitespace and rejects `/`, `\`, `?`, `#` and
+dot segments (`.`, `..` and their `%2e` variants) before authentication. Parent names follow
+the same rules, with inner slashes allowed for nested paths.
+
+These checks cover `resourceId`, `parentResourceId`, a supplied `subResourceId` in `get()` and
+the IDs passed to `getAttachmentData()`, `addNoteToConversation()` and `addReplyToConversation()`.
+In `get()`, an empty `subResourceId` still means the entire sub-resource.
+
+Use `""` for `resourceId` on the following routes, which have no final item ID.
+
+| Method | Route |
+| --- | --- |
+| [PUT](https://developer.helpscout.com/mailbox-api/endpoints/customers/address/update/), [DELETE](https://developer.helpscout.com/mailbox-api/endpoints/customers/address/delete/) | `customers/{id}/address` |
+| [PATCH](https://developer.helpscout.com/mailbox-api/endpoints/properties/update/) | `customers/{id}/properties` |
+| PUT | `conversations/{id}/` followed by [tags](https://developer.helpscout.com/mailbox-api/endpoints/conversations/tags/update/) or [fields](https://developer.helpscout.com/mailbox-api/endpoints/conversations/custom_fields/update/) |
+| [PUT](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/routing/routing-configuration-update/) | `mailboxes/{id}/routing` |
+| [PATCH](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/publish/), [DELETE](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/delete/) | `conversations/{id}/threads/{threadId}/schedule` |
+
+```js
+await client.updatePut("address", "", { city: "Rome" }, "customers", 12);
+```
+
+For compatibility, JavaScript callers can also use `undefined` on the PUT routes above.
+Other writes that take a `resourceId` reject missing or empty IDs. Use `sendApiRequest()`
+with an explicit path for custom endpoints that have no item ID.
 
 ## create();
 
