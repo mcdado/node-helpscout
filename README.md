@@ -330,7 +330,8 @@ await client.create(
 ```
 
 `create()`, `addNoteToConversation()` and `addReplyToConversation()` return `Promise<string | undefined>`.
-The value is the raw `Resource-ID` header, even when it contains only digits. A successful
+The value is the raw `Resource-ID` header, even when it contains only digits. A header repeated in the
+response returns `undefined`, because it names no single resource. A successful
 [`201 Created`](https://developer.helpscout.com/mailbox-api/overview/status_codes/) with only `Location`
 returns `undefined`. For a [note](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/)
 or a [reply](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/reply/), the ID identifies

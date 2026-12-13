@@ -1221,7 +1221,9 @@ class HelpScoutClient {
       data
     );
 
-    return getHeaderCaseInsensitive(resourceRes.headers, "resource-id");
+    // A repeated header can arrive as an array, which names no single resource.
+    const resourceId = getHeaderCaseInsensitive(resourceRes.headers, "resource-id");
+    return typeof resourceId === "string" ? resourceId : undefined;
   }
 
   /**

@@ -1781,6 +1781,19 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         }
       });
 
+      it("returns a string for a numeric Resource-ID and undefined for a repeated one", async function () {
+        for (const [header, expected] of [
+          [701, "701"],
+          [["701", "702"], undefined],
+        ]) {
+          const { client } = setupMockClient(async (_req, config) =>
+            createMockResponse(config, {}, 201, { "Resource-ID": header })
+          );
+          assert.strictEqual(await client.create("customers", {}), expected);
+          assert.strictEqual(await client.addNoteToConversation(55, "Note"), expected);
+        }
+      });
+
       it("posts the payload unchanged to v2 and returns the conversation Resource-ID", async function () {
         const { client, apiRequests } = setupMockClient(async (_req, config) =>
           createMockResponse(config, { threadIds: [101, 102] }, 201, {
