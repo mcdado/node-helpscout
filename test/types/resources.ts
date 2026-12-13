@@ -48,8 +48,12 @@ const legacy: ConversationThread["state"] = "underreview";
 const sourceType: ConversationSourceType = "zendesk";
 const source: HelpScoutClient.ConversationSource = { type: sourceType, via: "user" };
 const sources: HelpScoutClient.ConversationSourceType[] = ["csv", "cvs", "emailfwd", "unknown"];
-// @ts-expect-error The API enumerates source types for both conversations and threads.
+// A source type added after this list was written still compiles.
 const other: ConversationSource = { type: "other", via: "user" };
+declare const sourced: Conversation;
+const isNew: boolean = sourced.source?.type === "other";
+// @ts-expect-error The exported list holds only the documented source types.
+const undocumented: ConversationSourceType = "other";
 // @ts-expect-error Source actors differ from the full set of assignee types.
 const team: ConversationThread["source"] = { type: "web", via: "team" };
 const thread: ConversationThread = {

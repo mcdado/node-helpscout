@@ -277,7 +277,9 @@ const author: HelpScoutClient.ConversationPerson | undefined = conversation.crea
 
 In [v3 conversations](https://developer.helpscout.com/mailbox-api/endpoints/conversations/get-v3/) and threads,
 the people shown as authors and assignees are summaries. Their types can include `system_user` and `team`.
-Both resources use `ConversationSource` for `source`. The [v3 thread states](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list-v3/)
+Both resources use `ConversationSource` for `source`. `ConversationSourceType` lists the documented
+source types, and `source.type` also accepts any other string, so a value Help Scout adds later still
+compiles. The [v3 thread states](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list-v3/)
 include `review`. The `underreview` spelling in the [v2 thread description](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list/#thread-state)
 is absent from the v3 enumeration. For [tag colors](https://developer.helpscout.com/mailbox-api/endpoints/tags/list/),
 prefer `tag.styles?.default.background.fill` over the deprecated `tag.color`.

@@ -383,7 +383,7 @@ export interface ConversationPerson {
   photoUrl?: string;
 }
 
-/** Source types shared by Get Conversation and List Threads in v3. */
+/** Source types documented for Get Conversation and List Threads in v3. */
 export type ConversationSourceType =
   | "api"
   | "beacon"
@@ -412,7 +412,8 @@ export type ConversationSourceType =
   | "zendesk";
 
 export interface ConversationSource {
-  type: ConversationSourceType;
+  /** Open to values Help Scout adds after this list was written. */
+  type: ConversationSourceType | (string & {});
   via: "user" | "customer";
 }
 
