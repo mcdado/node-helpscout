@@ -658,10 +658,11 @@ await client.addNoteToConversation(currentId, "Delivery date confirmed.");
 If the GET fails or the response lacks a usable ID, the promise rejects. If you already fetched the conversation
 with `get("conversations", storedId)`, use its `id` directly to avoid another request.
 
-A merge redirect can omit `embed=threads` from its `Location` header. The client follows that URL as supplied,
-so `get("conversations", storedId, "threads")` can return the current conversation with an empty thread list.
-Resolve the ID first when you need threads. Keep the ID alongside the conversation number because
-`getConversationByNumber()` can return `null` for the old number.
+The client preserves `embed=threads` on redirects between v3 conversation detail URLs unless the
+redirect specifies its own `embed`. This also applies to `sendApiRequest()` with `{ embed: "threads" }`
+in request params. Other query parameters from the original request are dropped.
+Keep the ID alongside the conversation number because `getConversationByNumber()` can return
+`null` for the old number.
 
 ## getConversationThreads();
 

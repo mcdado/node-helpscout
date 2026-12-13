@@ -193,6 +193,53 @@ function getOrigin(url: string): string | undefined {
   }
 }
 
+// The option can sit in the URL or in the request params that Axios appends to it.
+function requestsThreadEmbed(url: URL, params: unknown): boolean {
+  if (url.searchParams.getAll("embed").includes("threads")) {
+    return true;
+  }
+  if (params instanceof URLSearchParams) {
+    return params.getAll("embed").includes("threads");
+  }
+  // Axios sends an array as embed[]=threads, which is a different option.
+  return (
+    typeof params === "object" &&
+    params !== null &&
+    (params as Record<string, unknown>).embed === "threads"
+  );
+}
+
+// Help Scout can omit embed=threads from the Location of a merged conversation.
+// Only carry this literal option between two v3 conversation detail URLs.
+function preserveThreadEmbed(
+  from: string,
+  params: unknown,
+  to: string,
+  baseUrlV3: string
+): string {
+  const source = new URL(from);
+  if (!requestsThreadEmbed(source, params)) {
+    return to;
+  }
+  const target = new URL(to);
+  const root = new URL("conversations/", baseUrlV3);
+  const isConversation = (url: URL) =>
+    url.origin === root.origin &&
+    url.pathname.startsWith(root.pathname) &&
+    /^[1-9]\d*\/?$/.test(url.pathname.slice(root.pathname.length));
+
+  if (
+    !isConversation(source) ||
+    !isConversation(target) ||
+    target.searchParams.has("embed")
+  ) {
+    return to;
+  }
+  // Keep the redirect's own query string intact, including its encoding.
+  target.search += (target.search ? "&" : "?") + "embed=threads";
+  return target.href;
+}
+
 function inferEmbeddedKeyFromUrl(url: string, baseUrl: string): string {
   try {
     const parsed = new URL(url, baseUrl);
@@ -432,7 +479,15 @@ class HelpScoutClient {
                 requestConfig.url ?? this.options.baseUrl
               );
               if (this.#isAllowedOrigin(candidateUrl)) {
-                nextUrl = candidateUrl;
+                nextUrl =
+                  method === "GET" && requestConfig.url
+                    ? preserveThreadEmbed(
+                        requestConfig.url,
+                        requestConfig.params,
+                        candidateUrl,
+                        this.options.baseUrlV3
+                      )
+                    : candidateUrl;
               }
             } catch {
               nextUrl = undefined;

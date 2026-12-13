@@ -1198,6 +1198,59 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(apiRequests.length, 0);
     });
 
+    it("preserves only the thread embed between conversation detail URLs", async function () {
+      const api = "https://api.helpscout.net";
+      const old = "/v3/conversations/111?embed=threads&other=private";
+      const target = "/v3/conversations/222";
+      for (const [source, location, expected = location] of [
+        [old, target, target + "?embed=threads"],
+        [old, target + "?embed=threads"],
+        [old, target + "?embed=other"],
+        [old, target + "/threads"],
+        [old, "/v2/conversations/222"],
+        [old, "/v3/customers/222"],
+        ["/v3/conversations?embed=threads", target],
+        ["/v3/customers/111?embed=threads", target],
+        ["/v3/conversations/111?embed=other", target],
+      ]) {
+        const { client, apiRequests } = setupMockClient(async (req, config) => {
+          if (req.url === api + source) {
+            throw createAxiosHttpError(config, 301, {}, { location });
+          }
+          return createMockResponse(config, {});
+        });
+        await client.sendApiRequest("GET", api + source);
+        assert.deepStrictEqual(
+          apiRequests.map((req) => req.fullUrl),
+          [api + source, api + expected]
+        );
+      }
+    });
+
+    it("preserves a thread embed passed as request params across a merge redirect", async function () {
+      const api = "https://api.helpscout.net/v3/conversations/";
+      for (const [params, expected] of [
+        [{ embed: "threads", other: "private" }, api + "222?embed=threads"],
+        [new URLSearchParams("embed=threads"), api + "222?embed=threads"],
+        [{ embed: "other" }, api + "222"],
+        // Axios sends an array as embed[]=threads, which Help Scout does not read as the option.
+        [{ embed: ["threads"] }, api + "222"],
+      ]) {
+        const { client, apiRequests } = setupMockClient(async (req, config) => {
+          if (req.url === api + "111") {
+            throw createAxiosHttpError(config, 301, {}, { location: "222" });
+          }
+          return createMockResponse(config, {});
+        });
+        await client.sendApiRequest("GET", "conversations/111", undefined, params, {
+          version: "v3",
+        });
+        assert.strictEqual(apiRequests.length, 2);
+        assert.strictEqual(apiRequests[1].fullUrl, expected);
+        assert.strictEqual(apiRequests[1].params, undefined);
+      }
+    });
+
     it("resolves merged conversations via v3 and writes only to the returned ID", async function () {
       const { client, apiRequests } = setupMockClient(async (req, config) => {
         if (req.url.endsWith("/111")) {
