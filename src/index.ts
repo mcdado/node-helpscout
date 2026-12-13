@@ -1634,6 +1634,7 @@ namespace HelpScoutClient {
   export type SuccessCallback<T> = Types.SuccessCallback<T>;
   export type SearchResource = Types.SearchResource;
   export type ConversationStatus = Types.ConversationStatus;
+  export type ConversationStatusValue = Types.ConversationStatusValue;
   export type CreateConversationStatus = Types.CreateConversationStatus;
   export type ThreadStatus = Types.ThreadStatus;
   export type ConversationSortField = Types.ConversationSortField;
@@ -1694,6 +1695,7 @@ export type {
   SuccessCallback,
   SearchResource,
   ConversationStatus,
+  ConversationStatusValue,
   CreateConversationStatus,
   ThreadStatus,
   ConversationSortField,

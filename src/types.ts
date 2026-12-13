@@ -61,11 +61,11 @@ export type SearchResource = "conversations" | "customers";
 
 export type CreateConversationStatus = "active" | "pending" | "closed";
 
-export type ConversationStatus =
-  | CreateConversationStatus
-  | "spam"
-  | "open"
-  | "all";
+/** A concrete status on a conversation, a thread or a status update. */
+export type ConversationStatusValue = CreateConversationStatus | "spam";
+
+/** List filters also accept groups of statuses. */
+export type ConversationStatus = ConversationStatusValue | "open" | "all";
 
 export type ThreadStatus =
   | "active"
@@ -342,7 +342,7 @@ export type UpdateConversationPayload =
   | { op: "replace"; path: "/primaryCustomer.id"; value: number }
   | { op: "replace"; path: "/draft"; value: boolean }
   | { op: "move"; path: "/mailboxId"; value: number }
-  | { op: "replace"; path: "/status"; value: CreateConversationStatus | "spam" }
+  | { op: "replace"; path: "/status"; value: ConversationStatusValue }
   | { op: "replace"; path: "/assignTo"; value: number }
   | { op: "remove"; path: "/assignTo"; value?: never };
 
@@ -422,11 +422,9 @@ interface ConversationThreadBase {
   _links?: HalLinks;
 }
 
-type ConversationThreadStatus = CreateConversationStatus | "spam";
-
 /** A v3 thread. Conversation events can omit status, state and body. */
 export type ConversationThread = ConversationThreadBase & (
-  | { type: "lineitem"; status?: ConversationThreadStatus }
+  | { type: "lineitem"; status?: ConversationStatusValue }
   | {
       type:
         | "beaconchat"
@@ -437,7 +435,7 @@ export type ConversationThread = ConversationThreadBase & (
         | "message"
         | "note"
         | "phone";
-      status: ConversationThreadStatus;
+      status: ConversationStatusValue;
     }
 );
 
@@ -466,7 +464,7 @@ export interface Conversation {
     | "ai-answers";
   mailboxId: number;
   folderId?: number;
-  status: ConversationStatus;
+  status: ConversationStatusValue;
   state: "deleted" | "draft" | "published";
   subject: string;
   preview?: string;

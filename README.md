@@ -661,6 +661,11 @@ Calling `getConversation(storedId)` returns a `Conversation`. Passing `{ embed: 
 `ConversationWithThreads` with a required `_embedded.threads` array. The promise rejects if the response
 lacks a usable conversation ID or the requested array. An empty array is valid.
 
+`Conversation.status` uses `ConversationStatusValue` (`active`, `pending`, `closed` or `spam`).
+You can pass it directly to a `/status` update. The broader `ConversationStatus` type also includes
+the [list filters](https://developer.helpscout.com/mailbox-api/endpoints/conversations/list-v3/)
+`open` (active and pending) and `all`.
+
 Both `getConversation()` and `get("conversations", id, "threads")` preserve `embed=threads` when a
 merge redirects one v3 conversation detail URL to another. An explicit `embed` in the redirect URL
 takes precedence. The same applies to `sendApiRequest()` when `embed=threads` is in the URL or passed as

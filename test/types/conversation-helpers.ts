@@ -3,6 +3,8 @@ import type {
   Conversation,
   ConversationMergeEvent,
   ConversationPerson,
+  ConversationStatus,
+  ConversationStatusValue,
   ConversationThread,
   ConversationThreadAction,
   ConversationWithThreads,
@@ -17,6 +19,26 @@ import type {
 } from "node-helpscout";
 
 declare const client: HelpScoutClient;
+
+function checkStatus(conversation: Conversation, thread: ConversationThread) {
+  const status: ConversationStatusValue = conversation.status;
+  const fromThread: HelpScoutClient.ConversationStatusValue | undefined = thread.status;
+  const filters: ConversationStatus[] = ["all", "open", status, "spam"];
+  client.list("conversations", { status: filters });
+  client.updateConversation(conversation.id, {
+    op: "replace",
+    path: "/status",
+    value: conversation.status,
+  });
+  // @ts-expect-error List filters cannot occur on a conversation.
+  const all: Conversation["status"] = "all";
+  // @ts-expect-error Open groups active and pending conversations.
+  const open: Conversation["status"] = "open";
+  // @ts-expect-error A thread status on a read cannot be a list filter.
+  const group: ConversationThread["status"] = "open";
+  // @ts-expect-error Status updates require a concrete value.
+  client.updateConversation(42, { op: "replace", path: "/status", value: "open" });
+}
 
 async function readMergedConversation(id: string) {
   const plain: Conversation = await client.getConversation(id);
