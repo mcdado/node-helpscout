@@ -131,10 +131,10 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `QUERY_TOO_LONG` | `query` | A v3 search query exceeds `limit` (500). `actual` is the submitted string length. |
 | `EMPTY_QUERY` | `query` | A search helper received a blank, missing, or non-string query. |
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
-| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl` or `parentResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a write received an invalid parent resource name. For list calls, the message lists all removed parameters in SDK validation order. |
+| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl` or `parentResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a list or write call received an invalid parent name or an ID without a parent name. The message lists removed parameters in SDK validation order. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
-| `INVALID_RESOURCE_ID` | `conversationId`, `threadId`, `attachmentId` or `parentResourceId` | `getAttachmentData()`, `addNoteToConversation()` or `addReplyToConversation()` received a missing or blank ID, or `create()`, `updatePut()`, `updatePatch()` or `delete()` received a parent resource without its ID. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
+| `INVALID_RESOURCE_ID` | `conversationId`, `threadId`, `attachmentId` or `parentResourceId` | A list or write call received a parent name without a valid ID, or `getAttachmentData()`, `addNoteToConversation()` or `addReplyToConversation()` received an invalid ID. These IDs must be non-blank strings or finite numbers. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
@@ -292,6 +292,28 @@ The [User](https://developer.helpscout.com/mailbox-api/endpoints/users/get/) and
 
 # HTTP Methods
 
+## Parent resources
+
+`create()`, `updatePut()`, `updatePatch()`, `delete()`, `list()`, `listPage()` and `listAll()` take
+`parentResource` and `parentResourceId` together. Omit both for a top-level resource. For a nested
+resource, pass a parent name and a non-blank string or finite number as its ID.
+
+```js
+await client.list("customers");                              // /v3/customers
+await client.list("customers", undefined, "organizations", 7); // /v2/organizations/7/customers
+await client.delete("emails", 7, "customers", 12);             // /v2/customers/12/emails/7
+```
+
+For top-level calls, `undefined, undefined` and the legacy pair `"", ""` are valid placeholders.
+Use `undefined, undefined` to reach the fifth argument of `listAll()`. Mixing these placeholders
+or supplying an ID alone raises `UNSUPPORTED_PARAMETER` on `parentResource`. A parent name
+without a valid ID raises `INVALID_RESOURCE_ID` on `parentResourceId`.
+
+With strict null checks, TypeScript checks that the arguments are paired. It can also reject
+empty string literals when it infers the parent arguments. Strings from variables and calls
+with explicit type arguments still need runtime checks. The SDK validates the pair before
+authentication, including names made up entirely of slashes or whitespace.
+
 ## create();
 
 Create a new resource. For conversations, [`createConversation()`](#createconversation) also provides a typed request body.
@@ -304,9 +326,7 @@ await client.create(resource, data, parentResource, parentResourceId);
 
 **data:** Object containing the resource data
 
-**parentResource:** Optional field to support resources that are created below an existing resource.
-
-**parentResourceId:** Optional field indicating Id of the parent resource that this resource should be created under.
+For nested resources, supply [both parent arguments](#parent-resources).
 
 **Example: Create a new Customer**
 
@@ -341,13 +361,6 @@ returns `undefined`. For a [note](https://developer.helpscout.com/mailbox-api/en
 or a [reply](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/reply/), the ID identifies
 the new **thread**. Only `createConversation()` reads `Location` and returns a numeric **conversation** ID when available.
 
-For top-level writes, omit `parentResource`. For compatibility, `undefined` and `""` both omit the
-parent and ignore `parentResourceId`. For nested writes, pass both the parent name and its ID.
-`create()`, `updatePut()`, `updatePatch()` and `delete()` reject `null`, other non-string parent names
-and names made up entirely of slashes or whitespace with `UNSUPPORTED_PARAMETER`. A missing or
-blank parent ID raises `INVALID_RESOURCE_ID`, as does a missing conversation ID for a note or reply.
-These checks run before authentication.
-
 ## list(), listPage(), and listAll();
 
 ### `list()` — Single page of resources
@@ -367,9 +380,7 @@ const items = await client.list(
 
 **queryParams:** Optional object (recommended), `URLSearchParams`, or query string (without leading `?`). Array values in object params (such as `inboxId: [1, 2]` or `tag: ["vip", "billing"]`) are automatically joined with commas.
 
-**parentResource:** Optional parent resource name (e.g., `"conversations"`, `"mailboxes"`, `"organizations"`).
-
-**parentResourceId:** Optional parent resource ID.
+For nested collections, supply [both parent arguments](#parent-resources).
 
 For known v3 paths, TypeScript checks object filters even with an explicit item type such as
 `list<Conversation>()`. The ID filters (`inboxId`, `contactId`, `assignedId` and `number`) accept numbers or

@@ -82,6 +82,18 @@ interface ResolvedGetEndpoint {
   hasSubResourceId: boolean;
 }
 
+// Empty strings are legacy placeholders only when supplied together.
+type NoParent =
+  | [parentResource?: undefined, parentResourceId?: undefined]
+  | [parentResource: "", parentResourceId: ""];
+type ParentPair<Name extends string, Id extends string | number> = [
+  parentResource: Exclude<Name, "">,
+  parentResourceId: Exclude<Id, "">,
+];
+type ParentArguments<Name extends string, Id extends string | number> =
+  | NoParent
+  | ParentPair<Name, Id>;
+
 type QueryInput<P> = P | string | URLSearchParams;
 type ListCall<R extends string, P = Types.ListParamsForResource<R>> =
   [P] extends [never]
@@ -91,15 +103,18 @@ type ListCall<R extends string, P = Types.ListParamsForResource<R>> =
         ...params: [P] extends [{ query: string }]
           ? [queryParams: QueryInput<P>]
           : [queryParams?: QueryInput<P> | null | undefined],
-        parentResource?: undefined,
-        parentResourceId?: undefined,
+        ...parent: NoParent,
       ];
 
-type ChildListCall<R extends string, P, Parent extends string = string> = [
+type ChildListCall<
+  R extends string,
+  P,
+  Name extends string,
+  Id extends string | number = string | number
+> = [
   resource: R,
   queryParams: QueryInput<P> | null | undefined,
-  parentResource: Parent,
-  parentResourceId: string | number,
+  ...parent: ParentPair<Name, Id>,
 ];
 
 // TypeScript stops inferring R when only T is supplied. In that case keep
@@ -137,13 +152,18 @@ type KnownListArguments =
   | ChildListCall<Path<CustomerCollection>, Types.QueryParams, Path<"customers">>
   | ChildListCall<string, Types.QueryParams, Path<V2Resource>>;
 
-type ListArguments<R extends string> = [R] extends [never]
+type ListArguments<
+  R extends string,
+  Name extends string,
+  Id extends string | number
+> = [R] extends [never]
   ? KnownListArguments
   : R extends string
     ? ListCall<R> | ChildListCall<
         R,
         R extends Path<"threads"> ? Types.ListThreadsParams : Types.QueryParams,
-        R extends Path<"address"> ? Path<V2Resource> : string
+        R extends Path<"address"> ? Path<V2Resource> : Name,
+        Id
       >
     : never;
 
@@ -219,9 +239,9 @@ function resourceIdSegment(
   });
 }
 
-/** Reject a missing ID before it can be dropped from the URL. */
+/** Keep opaque string IDs while rejecting invalid runtime values. */
 function requireId(id: unknown, field: string): void {
-  if (id === undefined || id === null || String(id).trim() === "") {
+  if (typeof id === "string" ? id.trim() === "" : !Number.isFinite(id)) {
     throw new HelpScoutValidationError({
       code: "INVALID_RESOURCE_ID",
       field,
@@ -848,23 +868,26 @@ class HelpScoutClient {
     return this.apiTokens;
   }
 
-  #buildParentSegment(
-    parentResource?: string,
-    parentResourceId?: string | number
-  ): string {
-    // Only the two supported ways to omit a parent can select a top-level write.
-    if (parentResource === undefined || parentResource === "") {
-      return "";
+  #resolveParent([parentResource, parentResourceId]: [
+    name?: string,
+    id?: string | number,
+  ]): { name: string; segment: string } {
+    if (
+      (parentResource === undefined && parentResourceId === undefined) ||
+      (parentResource === "" && parentResourceId === "")
+    ) {
+      return { name: "", segment: "" };
     }
-    if (typeof parentResource !== "string" || /^[\s/]+$/.test(parentResource)) {
+    if (typeof parentResource !== "string" || /^[\s/]*$/.test(parentResource)) {
       throw new HelpScoutValidationError({
         code: "UNSUPPORTED_PARAMETER",
         field: "parentResource",
-        message: "Expected a resource name for parentResource",
+        message: "Provide a valid parentResource with parentResourceId or omit both",
       });
     }
     requireId(parentResourceId, "parentResourceId");
-    return `${normalizeSegment(parentResource)}/${parentResourceId}/`;
+    const name = normalizeSegment(parentResource);
+    return { name, segment: `${name}/${parentResourceId}/` };
   }
 
   #normalizeQueryParams(
@@ -952,14 +975,8 @@ class HelpScoutClient {
     parentResourceId?: string | number
   ): ResolvedListEndpoint {
     const normalizedResource = normalizeSegment(resource);
-    const normalizedParent =
-      parentResource !== undefined ? normalizeSegment(parentResource) : "";
-    const hasParent =
-      normalizedParent !== "" &&
-      parentResourceId !== undefined &&
-      parentResourceId !== "";
-
-    if (!hasParent) {
+    const parent = this.#resolveParent([parentResource, parentResourceId]);
+    if (!parent.name) {
       if (V3_LIST_RESOURCES.has(normalizedResource)) {
         const isV3Search = normalizedResource.endsWith("/search");
         const embeddedKey = isV3Search
@@ -990,18 +1007,15 @@ class HelpScoutClient {
       };
     }
 
-    if (
-      normalizedParent === "conversations" &&
-      normalizedResource === "threads"
-    ) {
+    if (parent.name === "conversations" && normalizedResource === "threads") {
       return {
-        url: `${this.options.baseUrlV3}conversations/${parentResourceId}/threads`,
+        url: this.options.baseUrlV3 + parent.segment + normalizedResource,
         embeddedKey: "threads",
       };
     }
 
     return {
-      url: `${this.options.baseUrl}${normalizedParent}/${parentResourceId}/${normalizedResource}`,
+      url: this.options.baseUrl + parent.segment + normalizedResource,
       embeddedKey: getLastSegment(normalizedResource),
     };
   }
@@ -1217,21 +1231,17 @@ class HelpScoutClient {
   }
 
   /** Raw Resource-ID header, if present. Location is only used by createConversation(). */
-  async create(
+  async create<Name extends string, Id extends string | number>(
     resource: string,
     data: any,
-    parentResource?: string,
-    parentResourceId?: string | number
+    ...parent: ParentArguments<Name, Id>
   ): Promise<string | undefined> {
-    const parentSegment = this.#buildParentSegment(
-      parentResource,
-      parentResourceId
-    );
+    const { segment } = this.#resolveParent(parent);
     const normalizedResource = normalizeSegment(resource);
 
     const resourceRes = await this.sendApiRequest(
       "POST",
-      this.options.baseUrl + parentSegment + normalizedResource,
+      this.options.baseUrl + segment + normalizedResource,
       data
     );
 
@@ -1276,8 +1286,13 @@ class HelpScoutClient {
     );
   }
 
-  async listPage<T = any, R extends string = never>(
-    ...args: ListArguments<R>
+  async listPage<
+    T = any,
+    R extends string = never,
+    Name extends string = string,
+    Id extends string | number = string | number
+  >(
+    ...args: ListArguments<R, Name, Id>
   ): Promise<HelpScoutClient.PaginatedResponse<T>>;
   async listPage<T = any>(
     resource: string,
@@ -1295,29 +1310,30 @@ class HelpScoutClient {
     return await this.#fetchPage<T>(endpoint.url, endpoint.embeddedKey, params);
   }
 
-  async list<T = any, R extends string = never>(
-    ...args: ListArguments<R>
-  ): Promise<T[]>;
-  async list<T = any>(
-    resource: string,
-    queryParams?: HelpScoutClient.QueryParams | string | URLSearchParams | null,
-    parentResource?: string,
-    parentResourceId?: string | number
-  ): Promise<T[]> {
-    const page =
-      parentResource !== undefined && parentResourceId !== undefined
-        ? await this.listPage<T, string>(
-            resource,
-            queryParams,
-            parentResource,
-            parentResourceId
-          )
-        : await this.listPage<T, string>(resource, queryParams);
+  async list<
+    T = any,
+    R extends string = never,
+    Name extends string = string,
+    Id extends string | number = string | number
+  >(...args: ListArguments<R, Name, Id>): Promise<T[]> {
+    const page = await this.listPage<T, R, Name, Id>(...args);
     return page.items;
   }
 
-  async listAll<T = any, R extends string = never>(
-    ...args: [...ListArguments<R>, options?: HelpScoutClient.PaginationOptions]
+  // Keep the four-argument form separate so TypeScript can infer literal
+  // parent arguments even when there are no pagination options.
+  async listAll<
+    T = any,
+    R extends string = never,
+    Name extends string = string,
+    Id extends string | number = string | number
+  >(
+    ...args:
+      | ListArguments<R, Name, Id>
+      | [
+          ...ListArguments<R, Name, Id>,
+          options: HelpScoutClient.PaginationOptions | undefined,
+        ]
   ): Promise<T[]>;
   async listAll<T = any>(
     resource: string,
@@ -1453,63 +1469,51 @@ class HelpScoutClient {
     return resourceRes.data;
   }
 
-  async updatePut(
+  async updatePut<Name extends string, Id extends string | number>(
     resource: string,
     resourceId: string | number,
     data: any,
-    parentResource?: string,
-    parentResourceId?: string | number
+    ...parent: ParentArguments<Name, Id>
   ): Promise<void> {
-    const parentSegment = this.#buildParentSegment(
-      parentResource,
-      parentResourceId
-    );
+    const { segment } = this.#resolveParent(parent);
     const normalizedResource = normalizeSegment(resource);
     const idSegment =
       resourceId !== undefined && resourceId !== "" ? `/${resourceId}` : "";
 
     await this.sendApiRequest(
       "PUT",
-      `${this.options.baseUrl}${parentSegment}${normalizedResource}${idSegment}`,
+      `${this.options.baseUrl}${segment}${normalizedResource}${idSegment}`,
       data
     );
   }
 
-  async updatePatch(
+  async updatePatch<Name extends string, Id extends string | number>(
     resource: string,
     resourceId: string | number,
     data: any,
-    parentResource?: string,
-    parentResourceId?: string | number
+    ...parent: ParentArguments<Name, Id>
   ): Promise<void> {
-    const parentSegment = this.#buildParentSegment(
-      parentResource,
-      parentResourceId
-    );
+    const { segment } = this.#resolveParent(parent);
     const normalizedResource = normalizeSegment(resource);
 
     await this.sendApiRequest(
       "PATCH",
-      `${this.options.baseUrl}${parentSegment}${normalizedResource}/${resourceId}`,
+      `${this.options.baseUrl}${segment}${normalizedResource}/${resourceId}`,
       data
     );
   }
 
-  async delete(
+  async delete<Name extends string, Id extends string | number>(
     resource: string,
     resourceId: string | number,
-    parentResource?: string,
-    parentResourceId?: string | number
+    ...parent: ParentArguments<Name, Id>
   ): Promise<void> {
-    const parentSegment = this.#buildParentSegment(
-      parentResource,
-      parentResourceId
-    );
+    const { segment } = this.#resolveParent(parent);
     const normalizedResource = normalizeSegment(resource);
 
     await this.sendApiRequest(
       "DELETE",
-      `${this.options.baseUrl}${parentSegment}${normalizedResource}/${resourceId}`
+      `${this.options.baseUrl}${segment}${normalizedResource}/${resourceId}`
     );
   }
 

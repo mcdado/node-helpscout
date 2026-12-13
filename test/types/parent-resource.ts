@@ -1,0 +1,66 @@
+import HelpScoutClient from "node-helpscout";
+import type { Customer } from "node-helpscout";
+
+declare const client: HelpScoutClient;
+declare const parent: string;
+declare const id: string | number;
+declare const maybeParent: string | undefined;
+declare const maybeId: number | undefined;
+
+// Both arguments can be omitted or supplied as matching placeholders.
+client.create("customers", {});
+client.delete("customers", 7, undefined, undefined);
+client.updatePut("customers", 7, {}, "", "");
+client.updatePatch("customers", 7, {}, undefined, undefined);
+client.list<Customer>("customers", { email: "alex@example.com" }, "", "");
+client.listPage("customers", undefined, undefined, undefined);
+client.listAll<Customer>("customers", undefined, "", "", { maxPages: 1 });
+
+// Keep dynamic resource names and opaque IDs usable for extensions.
+client.create("items", {}, parent, id);
+client.updatePut("address", "", { city: "Rome" }, "customers", "007");
+client.updatePatch("items", 7, {}, parent, "opaque-id");
+client.delete("emails", 7, "/customers/", 12);
+client.list("items", { custom: true }, parent, id);
+client.listPage("threads", { page: 1 }, "conversations", id);
+client.listAll<Customer>("customers", undefined, "organizations", id, { maxPages: 1 });
+
+// @ts-expect-error An ID alone must never select a top-level write.
+client.delete("customers", 7, undefined, 12);
+// @ts-expect-error An empty parent name cannot accompany an ID.
+client.delete("customers", 7, "", 12);
+// @ts-expect-error A parent needs an ID.
+client.delete("emails", 7, "customers");
+// @ts-expect-error An ID alone cannot be used for creation.
+client.create("customers", {}, undefined, 5);
+// @ts-expect-error An explicitly undefined ID is missing.
+client.create("notes", {}, "conversations", undefined);
+// @ts-expect-error Narrow the parent name before a nested write.
+client.updatePut("emails", 7, {}, maybeParent, 12);
+// @ts-expect-error An empty ID cannot accompany a parent name.
+client.updatePut("emails", 7, {}, "customers", "");
+// @ts-expect-error Narrow the ID before a nested write.
+client.updatePatch("emails", 7, {}, "customers", maybeId);
+// @ts-expect-error A parent name cannot be null.
+client.updatePatch("emails", 7, {}, null, 12);
+// @ts-expect-error The empty placeholders must match.
+client.create("customers", {}, "", undefined);
+
+// @ts-expect-error List calls cannot discard a parent name.
+client.list("customers", undefined, "organizations");
+// @ts-expect-error An ID alone must never select the top-level list.
+client.listPage("customers", undefined, undefined, 7);
+// @ts-expect-error Pagination options cannot make an incomplete pair valid.
+client.listAll<Customer>("customers", undefined, undefined, 7, { maxPages: 1 });
+// @ts-expect-error The nested route requires a non-empty name.
+client.list("customers", undefined, "", 7);
+// @ts-expect-error The nested route requires a non-empty ID.
+client.listPage("threads", undefined, "conversations", "");
+// @ts-expect-error Omitting pagination options still requires a valid parent.
+client.listAll("customers", undefined, "", 7);
+// @ts-expect-error The nested route still needs its ID without pagination options.
+client.listAll("customers", undefined, "organizations", "");
+// @ts-expect-error Empty placeholders cannot enable v2 parameters.
+client.listAll("customers", { page: 1 }, "", "");
+// @ts-expect-error Empty placeholders keep the top-level v3 filters.
+client.listAll("customers", { page: 1 }, "", "", { maxPages: 1 });

@@ -295,6 +295,76 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
     });
   });
 
+  describe("Parent resource arguments", function () {
+    for (const [method, args] of [
+      ["create", ["customers", {}]],
+      ["updatePut", ["emails", 7, {}]],
+      ["updatePatch", ["emails", 7, {}]],
+      ["delete", ["customers", 7]],
+      ["list", ["customers", undefined]],
+      ["listPage", ["customers", undefined]],
+      ["listAll", ["customers", undefined]],
+    ]) {
+      it(`rejects invalid parent pairs in ${method}() before authentication`, async function () {
+        const { client, authRequests, apiRequests } = setupMockClient();
+        client.authenticate = async () => assert.fail("Unexpected authentication");
+        const invalidParent = validationError(
+          "UNSUPPORTED_PARAMETER", "parentResource", /parentResource/
+        );
+        const invalidId = validationError(
+          "INVALID_RESOURCE_ID", "parentResourceId", /valid parentResourceId/
+        );
+        const invalidNames = [undefined, "", null, false, 0, 23, {}, [], "  ", "///", "/ /", " / "];
+        for (const parent of invalidNames) {
+          await assert.rejects(() => client[method](...args, parent, 12), invalidParent);
+        }
+        await assert.rejects(() => client[method](...args, undefined, "id"), invalidParent);
+        await assert.rejects(() => client[method](...args, undefined, ""), invalidParent);
+        await assert.rejects(() => client[method](...args, ""), invalidParent);
+        await assert.rejects(() => client[method](...args, "organizations"), invalidId);
+        for (const id of [undefined, null, "", "  ", false, {}, [12], NaN, Infinity]) {
+          await assert.rejects(() => client[method](...args, "organizations", id), invalidId);
+        }
+        assert.strictEqual(authRequests.length, 0);
+        assert.strictEqual(apiRequests.length, 0);
+      });
+    }
+
+    it("keeps omitted and matching empty parent arguments on top-level routes", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { _embedded: { customers: [] } })
+      );
+      await client.create("customers", {}, undefined, undefined);
+      await client.delete("customers", 7, "", "");
+      await client.list("customers");
+      await client.listPage("customers", undefined, "", "");
+      await client.listAll("customers", undefined, undefined, undefined, { maxPages: 1 });
+      assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
+        "/v2/customers",
+        "/v2/customers/7",
+        "/v3/customers",
+        "/v3/customers",
+        "/v3/customers",
+      ]);
+    });
+
+    it("keeps nested routes, string IDs and normalized parent names", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { _embedded: { threads: [], customers: [] } })
+      );
+      await client.delete("emails", 7, "/customers/", 12);
+      await client.updatePatch("items", 7, {}, "extension", "opaque-id");
+      await client.listPage("threads", { page: 1 }, "/conversations/", "0055");
+      await client.listAll("customers", undefined, "organizations", 7, { maxPages: 1 });
+      assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
+        "/v2/customers/12/emails/7",
+        "/v2/extension/opaque-id/items/7",
+        "/v3/conversations/0055/threads",
+        "/v2/organizations/7/customers",
+      ]);
+    });
+  });
+
   describe("v3 vs v2 Endpoint Routing", function () {
     it("routes List Customers to /v3/customers (including legacy empty parent args)", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
@@ -1707,10 +1777,12 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         () => client.getAttachmentData("", 222),
         validationError("INVALID_RESOURCE_ID", "conversationId", /valid conversationId/)
       );
-      await assert.rejects(
-        () => client.getAttachmentData(111, ""),
-        validationError("INVALID_RESOURCE_ID", "attachmentId", /valid attachmentId/)
-      );
+      for (const id of ["", false, {}, Infinity]) {
+        await assert.rejects(
+          () => client.getAttachmentData(111, id),
+          validationError("INVALID_RESOURCE_ID", "attachmentId", /valid attachmentId/)
+        );
+      }
       for (const number of ["private@example.com", "", 0, -1, 1.5]) {
         await assert.rejects(
           () => client.getConversationByNumber(number),
@@ -1796,11 +1868,11 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         }
       });
 
-      it("rejects a parent resource without its ID before authentication", async function () {
+      it("rejects invalid conversation IDs for notes and replies before authentication", async function () {
         const { client, authRequests, apiRequests } = setupMockClient();
         client.authenticate = async () => assert.fail("Unexpected authentication");
         const reply = { customer: { id: 42 }, text: "Reply" };
-        for (const id of [undefined, null, "", "  "]) {
+        for (const id of [undefined, null, "", "  ", false, {}, NaN]) {
           for (const call of [
             () => client.addNoteToConversation(id, "Note"),
             () => client.addReplyToConversation(id, reply),
@@ -1810,62 +1882,9 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
               validationError("INVALID_RESOURCE_ID", "conversationId", /valid conversationId/)
             );
           }
-          for (const call of [
-            () => client.create("notes", { text: "Note" }, "conversations", id),
-            () => client.updatePut("emails", 7, {}, "customers", id),
-            () => client.updatePatch("emails", 7, {}, "customers", id),
-            () => client.delete("emails", 7, "customers", id),
-          ]) {
-            await assert.rejects(
-              call,
-              validationError("INVALID_RESOURCE_ID", "parentResourceId", /valid parentResourceId/)
-            );
-          }
         }
         assert.strictEqual(authRequests.length, 0);
         assert.strictEqual(apiRequests.length, 0);
-      });
-
-      it("rejects malformed parent resources before authenticating a write", async function () {
-        const { client, authRequests, apiRequests } = setupMockClient();
-        client.authenticate = async () => assert.fail("Unexpected authentication");
-        for (const parent of [null, false, 0, 23, {}, [], "  ", "///", "/ /", " / "]) {
-          for (const call of [
-            () => client.delete("customers", 7, parent, 12),
-            () => client.create("notes", { text: "Note" }, parent, 12),
-            () => client.updatePut("emails", 7, {}, parent, 12),
-            () => client.updatePatch("emails", 7, {}, parent, 12),
-          ]) {
-            await assert.rejects(
-              call,
-              validationError("UNSUPPORTED_PARAMETER", "parentResource", /parentResource/)
-            );
-          }
-        }
-        assert.strictEqual(authRequests.length, 0);
-        assert.strictEqual(apiRequests.length, 0);
-      });
-
-      it("keeps nested writes under the specified parent and normalizes slashes", async function () {
-        const { client, apiRequests } = setupMockClient(async (_req, config) =>
-          createMockResponse(config, {}, 204)
-        );
-        await client.delete("emails", 7, "/customers/", 12);
-        assert.deepStrictEqual(apiRequests.map((req) => req.url), [
-          "https://api.helpscout.net/v2/customers/12/emails/7",
-        ]);
-      });
-
-      it("keeps top-level writes free of a parent segment", async function () {
-        const { client, apiRequests } = setupMockClient(async (_req, config) =>
-          createMockResponse(config, {}, 204)
-        );
-        await client.create("customers", {}, undefined, 5);
-        await client.delete("customers", 7, "", "");
-        assert.deepStrictEqual(apiRequests.map((req) => req.url), [
-          "https://api.helpscout.net/v2/customers",
-          "https://api.helpscout.net/v2/customers/7",
-        ]);
       });
 
       it("posts the payload unchanged to v2 and returns the conversation Resource-ID", async function () {
