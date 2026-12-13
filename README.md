@@ -119,7 +119,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
 | `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
-| `INVALID_RESOURCE_ID` | `conversationId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `resolveConversationId()`, `getConversationThreads()` and `updateConversation()` require a positive integer ID as a number or decimal string. |
+| `INVALID_RESOURCE_ID` | `conversationId`, `threadId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
@@ -736,6 +736,24 @@ await client.addReplyToConversation(convoId, {
   cc: ["cc@example.com"],
 });
 ```
+
+## uploadThreadAttachment();
+
+[Upload a file](https://developer.helpscout.com/mailbox-api/endpoints/conversations/attachments/create/)
+to an existing thread with `POST /v2/conversations/{conversationId}/threads/{threadId}/attachments`.
+Pass one `ThreadAttachment` with the file content encoded as base64.
+
+```ts
+await client.uploadThreadAttachment(conversationId, threadId, {
+  fileName: "order.txt",
+  mimeType: "text/plain",
+  data: Buffer.from("Order received.").toString("base64"),
+});
+```
+
+The method returns `Promise<void>`. To find the attachment ID after a successful upload, call
+`getConversationThreads(conversationId)` and inspect the thread's `_embedded.attachments`.
+Help Scout scans uploaded files and may block access to unsafe content.
 
 ## getAttachmentData();
 

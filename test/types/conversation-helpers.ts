@@ -4,6 +4,7 @@ import type {
   ConversationPerson,
   ConversationThread,
   Mailbox,
+  ThreadAttachment,
   ThreadAttachmentMetadata,
   UpdateConversationPayload,
   User,
@@ -55,6 +56,23 @@ const note: ConversationThread = {
   status: "pending",
   _embedded: { attachments: [file] },
 };
+
+const upload: ThreadAttachment = {
+  fileName: "note.txt",
+  mimeType: "text/plain",
+  data: "bm90ZQ==",
+};
+const attachment: HelpScoutClient.ThreadAttachment = upload;
+const uploaded: Promise<void> = client.uploadThreadAttachment("42", note.id, attachment);
+client.uploadThreadAttachment(42, "12", upload);
+// @ts-expect-error Read metadata lacks fileName and base64 data.
+client.uploadThreadAttachment(42, 12, file);
+// @ts-expect-error Uploads require fileName, even when data is provided.
+client.uploadThreadAttachment(42, 12, { ...file, data: "bm90ZQ==" });
+// @ts-expect-error Base64 data is required.
+client.uploadThreadAttachment(42, 12, { fileName: "note.txt", mimeType: "text/plain" });
+// @ts-expect-error A thread ID is required, not the entire thread.
+client.uploadThreadAttachment(42, note, upload);
 
 const patches: UpdateConversationPayload[] = [
   { op: "replace", path: "/subject", value: "Updated" },

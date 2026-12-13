@@ -1148,7 +1148,13 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
   });
 
   describe("Helpers & Custom Requests", function () {
-    it("rejects invalid conversation IDs before authentication", async function () {
+    const attachment = {
+      fileName: "order.txt",
+      mimeType: "text/plain",
+      data: "MTIz",
+    };
+
+    it("rejects invalid conversation and thread IDs before authentication", async function () {
       const { client, authRequests, apiRequests } = setupMockClient();
       const patch = { op: "replace", path: "/status", value: "closed" };
       for (const id of [
@@ -1171,6 +1177,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           () => client.resolveConversationId(id),
           () => client.getConversationThreads(id),
           () => client.updateConversation(id, patch),
+          () => client.uploadThreadAttachment(id, 12, attachment),
         ]) {
           await assert.rejects(
             call,
@@ -1181,6 +1188,10 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
             )
           );
         }
+        await assert.rejects(
+          () => client.uploadThreadAttachment(42, id, attachment),
+          validationError("INVALID_RESOURCE_ID", "threadId", /positive integer/)
+        );
       }
       assert.strictEqual(authRequests.length, 0);
       assert.strictEqual(apiRequests.length, 0);
@@ -1324,6 +1335,41 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
               path: "/status",
               value: "closed",
             }),
+          (err) => err instanceof HelpScoutApiError && err.status === status
+        );
+        assert.strictEqual(apiRequests.length, 1);
+      }
+    });
+
+    it("uploads one attachment unchanged to the configured v2 thread endpoint", async function () {
+      const { client, apiRequests } = setupMockClient(
+        async (_req, config) => createMockResponse(config, undefined, 201),
+        { baseUrl: "https://example.com/v2/" }
+      );
+      const result = await client.uploadThreadAttachment(
+        42,
+        " 9007199254740993 ",
+        attachment
+      );
+      assert.strictEqual(result, undefined);
+      assert.strictEqual(apiRequests.length, 1);
+      assert.strictEqual(apiRequests[0].method, "POST");
+      assert.strictEqual(
+        apiRequests[0].fullUrl,
+        "https://example.com/v2/conversations/42/threads/9007199254740993/attachments"
+      );
+      assert.deepStrictEqual(apiRequests[0].data, attachment);
+    });
+
+    it("propagates upload failures without redirecting or replaying the POST", async function () {
+      for (const status of [301, 404, 503]) {
+        const { client, apiRequests } = setupMockClient(async (_req, config) => {
+          throw createAxiosHttpError(config, status, {}, {
+            location: "/v2/conversations/77/threads/12/attachments",
+          });
+        });
+        await assert.rejects(
+          () => client.uploadThreadAttachment("42", 12, attachment),
           (err) => err instanceof HelpScoutApiError && err.status === status
         );
         assert.strictEqual(apiRequests.length, 1);

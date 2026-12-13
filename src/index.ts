@@ -101,7 +101,10 @@ function isNumericId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
-function conversationIdSegment(id: string | number): string {
+function resourceIdSegment(
+  id: string | number,
+  field: "conversationId" | "threadId"
+): string {
   if (isNumericId(id)) {
     return String(id);
   }
@@ -110,8 +113,8 @@ function conversationIdSegment(id: string | number): string {
   }
   throw new HelpScoutValidationError({
     code: "INVALID_RESOURCE_ID",
-    field: "conversationId",
-    message: "Invalid conversationId: expected a positive integer",
+    field,
+    message: `Invalid ${field}: expected a positive integer`,
   });
 }
 
@@ -1334,7 +1337,7 @@ class HelpScoutClient {
   async resolveConversationId(conversationId: string | number): Promise<number> {
     const conversation = await this.get<HelpScoutClient.Conversation>(
       "conversations",
-      conversationIdSegment(conversationId)
+      resourceIdSegment(conversationId, "conversationId")
     );
     if (!isNumericId(conversation?.id)) {
       throw new Error("Help Scout returned an invalid conversation ID");
@@ -1351,7 +1354,7 @@ class HelpScoutClient {
       "threads",
       undefined,
       "conversations",
-      conversationIdSegment(conversationId),
+      resourceIdSegment(conversationId, "conversationId"),
       options
     );
   }
@@ -1363,8 +1366,22 @@ class HelpScoutClient {
   ): Promise<void> {
     return this.updatePatch(
       "conversations",
-      conversationIdSegment(conversationId),
+      resourceIdSegment(conversationId, "conversationId"),
       patch
+    );
+  }
+
+  /** Upload one base64-encoded attachment to an existing conversation thread. */
+  async uploadThreadAttachment(
+    conversationId: string | number,
+    threadId: string | number,
+    attachment: HelpScoutClient.ThreadAttachment
+  ): Promise<void> {
+    const conversation = resourceIdSegment(conversationId, "conversationId");
+    const thread = resourceIdSegment(threadId, "threadId");
+    await this.create(
+      `conversations/${conversation}/threads/${thread}/attachments`,
+      attachment
     );
   }
 
