@@ -321,7 +321,7 @@ export interface CreateConversationPayload {
   status: CreateConversationStatus;
   /**
    * Help Scout accepts 1 to 100 threads and requires at least one non-note thread, in any position.
-   * A plain array, so that threads built at run time need no cast: Help Scout rejects an empty one.
+   * Arrays can be built at runtime. createConversation() rejects an empty array before authentication.
    */
   threads: CreateConversationThread[];
   /** Omit to use inbox settings, or pass null to leave the conversation unassigned. */
@@ -547,6 +547,7 @@ export type HelpScoutValidationErrorCode =
   | "UNSUPPORTED_SEARCH_RESOURCE"
   | "UNSUPPORTED_PARAMETER"
   | "INVALID_CONVERSATION_NUMBER"
+  | "INVALID_CONVERSATION_THREADS"
   | "INVALID_RESOURCE_ID"
   | "MISSING_CREDENTIALS"
   | "FOREIGN_ORIGIN";

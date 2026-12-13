@@ -136,8 +136,9 @@ const collected: CreateConversationThread[] = [];
 collected.push(makeThread(kind));
 client.createConversation({ ...payload, threads: collected });
 client.createConversation({ ...payload, threads: kinds.map(makeThread) });
-// An empty array compiles: Help Scout rejects it.
+// An empty array compiles. The typed helper rejects it at runtime.
 client.createConversation({ ...payload, threads: [] });
+const threadsError: HelpScoutClient.HelpScoutValidationErrorCode = "INVALID_CONVERSATION_THREADS";
 
 // The generic API and standalone thread helpers still accept extension fields.
 client.create("conversations", { custom: true });

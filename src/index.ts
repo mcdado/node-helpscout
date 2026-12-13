@@ -1090,6 +1090,13 @@ class HelpScoutClient {
   async createConversation(
     payload: HelpScoutClient.CreateConversationPayload
   ): Promise<number | undefined> {
+    if (!Array.isArray(payload?.threads) || payload.threads.length === 0) {
+      throw new HelpScoutValidationError({
+        code: "INVALID_CONVERSATION_THREADS",
+        field: "threads",
+        message: "Creating a conversation requires a non-empty array of threads",
+      });
+    }
     const resourceId = await this.create("conversations", payload);
     if (typeof resourceId !== "string" || !/^[1-9]\d*$/.test(resourceId.trim())) {
       return undefined;

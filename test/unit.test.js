@@ -1692,6 +1692,28 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         threads: [{ type: "customer", customer, text: "When will it arrive?" }],
       };
 
+      it("rejects missing, non-array and empty threads before authentication", async function () {
+        const { client, authRequests, apiRequests } = setupMockClient();
+        const empty = payload.threads.filter(() => false);
+        for (const threads of [undefined, null, "private@example.com", {}, empty]) {
+          await assert.rejects(
+            () => client.createConversation({ ...payload, threads }),
+            validationError("INVALID_CONVERSATION_THREADS", "threads", /non-empty array/)
+          );
+        }
+        assert.strictEqual(authRequests.length, 0);
+        assert.strictEqual(apiRequests.length, 0);
+      });
+
+      it("leaves thread validation and the raw header unchanged for generic create()", async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, {}, 201, { "resource-id": "700" })
+        );
+        const body = { ...payload, threads: [] };
+        assert.strictEqual(await client.create("conversations", body), "700");
+        assert.deepStrictEqual(apiRequests[0].data, body);
+      });
+
       it("posts the payload unchanged to v2 and returns the conversation Resource-ID", async function () {
         const { client, apiRequests } = setupMockClient(async (_req, config) =>
           createMockResponse(config, { threadIds: [101, 102] }, 201, {

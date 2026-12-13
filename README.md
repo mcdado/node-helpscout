@@ -119,6 +119,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
 | `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
+| `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
 | `INVALID_RESOURCE_ID` | `conversationId`, `threadId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
@@ -553,9 +554,9 @@ threads (`POST /v2/conversations`). The helper passes the body directly to `crea
 Your application supplies the inbox, conversation type, status and thread content.
 
 **Include at least one thread of type `customer`, `reply`, `chat` or `phone`.** A note can come first. Help Scout
-rejects a conversation containing only notes with HTTP 400 on `threads`. `threads` is a plain array, so one built at
-run time with `map()` or `push()` needs no cast. Help Scout checks that it is nonempty, the combination of threads
-and the 100-thread limit.
+rejects a conversation containing only notes with HTTP 400 on `threads` and enforces the 100-thread limit.
+You can build the array with `map()` or `push()` without a cast. If `threads` is missing, empty or not an array,
+`createConversation()` rejects with `INVALID_CONVERSATION_THREADS` before authentication.
 
 ```ts
 import type { CreateConversationPayload, ConversationCustomer } from "node-helpscout";
@@ -592,8 +593,8 @@ number, so it compares equal to `Conversation.id` and to the result of `resolveC
 avoid duplicates. For the full response, including `data.threadIds`, use
 `client.sendApiRequest("POST", "conversations", payload)` instead.
 
-TypeScript checks the payload shape at compile time. The SDK forwards the payload without converting or validating
-its values at runtime.
+TypeScript checks the payload shape at compile time. After checking the thread array, the helper forwards
+the payload unchanged. The generic `create()` skips this check.
 
 - Use a numeric `mailboxId`, a conversation `type` of `email`, `chat` or `phone`, and a `CreateConversationStatus` of
   `active`, `pending` or `closed`. The broader `ConversationStatus` values apply to list filters.
