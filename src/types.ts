@@ -210,6 +210,11 @@ export interface GetConversationOptions {
   embed?: "threads";
 }
 
+export interface GetConversationThreadsOptions extends PaginationOptions {
+  /** On a first-page 404, resolve the conversation and retry only if its ID changed. */
+  resolveMerged?: boolean;
+}
+
 export interface ThreadAttachment {
   fileName: string;
   mimeType: string;

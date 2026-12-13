@@ -688,8 +688,12 @@ Returns a `Promise<ConversationThread[]>` by following all pages of
 The result preserves API order (newest first by default), including notes and events. Pass `maxPages` or
 `delayMs` as in `listAll()` to limit the number of pages or pause between requests.
 
+By default, listing threads under a merged ID rejects with the API's `404`. Set `resolveMerged: true`
+to look up the current ID after a first-page `404`. The client retries the listing once if the ID changed.
+Successful listings incur no extra requests. Errors on later pages propagate without restarting the listing.
+
 ```ts
-const threads = await client.getConversationThreads(conversationId);
+const threads = await client.getConversationThreads(storedId, { resolveMerged: true });
 for (const thread of threads) {
   for (const file of thread._embedded?.attachments ?? []) {
     console.log(thread.id, file.filename, file.mimeType);
@@ -697,8 +701,9 @@ for (const thread of threads) {
 }
 ```
 
-Each `ThreadAttachmentMetadata` contains a `filename` and an ID. Fetch the bytes separately with
-`getAttachmentData(conversationId, file.id)`. Uploads use `ThreadAttachment` with `fileName` and base64 `data`.
+Each `ThreadAttachmentMetadata` contains a `filename` and an ID. If you also need to download attachments,
+resolve the ID first and use it for both `getConversationThreads(currentId)` and
+`getAttachmentData(currentId, file.id)`. Uploads use `ThreadAttachment` with `fileName` and base64 `data`.
 
 ### Identifying merge events
 

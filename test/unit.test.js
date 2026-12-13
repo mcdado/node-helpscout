@@ -1467,6 +1467,90 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.ok(apiRequests.every((req) => req.method === "GET"));
     });
 
+    it("opts into resolving a first-page thread 404 and paginates from the new ID", async function () {
+      const base = "https://api.helpscout.net/v3/conversations/";
+      const { client, apiRequests } = setupMockClient(async (req, config) => {
+        switch (req.fullUrl.slice(base.length)) {
+          case "111/threads":
+            throw createAxiosHttpError(config, 404);
+          case "111":
+            throw createAxiosHttpError(config, 301, {}, { location: "222" });
+          case "222":
+            return createMockResponse(config, { id: 222 });
+          case "222/threads":
+            return createMockResponse(config, {
+              _embedded: { threads: [{ id: 9 }] },
+              _links: { next: { href: "?page=2" } },
+            });
+          case "222/threads?page=2":
+            return createMockResponse(config, { _embedded: { threads: [{ id: 8 }] } });
+          default:
+            assert.fail("Unexpected path or query parameters");
+        }
+      });
+      const read = (maxPages) =>
+        client.getConversationThreads(" 111 ", { resolveMerged: true, maxPages });
+      assert.deepStrictEqual(await read(0), []);
+      assert.deepStrictEqual(await read(1), [{ id: 9 }]);
+      assert.deepStrictEqual(await read(2), [{ id: 9 }, { id: 8 }]);
+      assert.deepStrictEqual(
+        await client.getConversationThreads(222, { resolveMerged: true, maxPages: 1 }),
+        [{ id: 9 }]
+      );
+      const fallback = ["111/threads", "111", "222", "222/threads"];
+      assert.deepStrictEqual(
+        apiRequests.map((req) => req.fullUrl),
+        [...fallback, ...fallback, "222/threads?page=2", "222/threads"].map(
+          (path) => base + path
+        )
+      );
+    });
+
+    it("stops on an unchanged ID, failed resolution or another thread listing failure", async function () {
+      for (const [resolvedId, expectedStatus, count] of [
+        [111, 404, 2],
+        [undefined, 403, 2],
+        [222, 404, 3],
+      ]) {
+        const { client, apiRequests } = setupMockClient(async (req, config) => {
+          if (req.url.endsWith("/threads")) {
+            throw createAxiosHttpError(config, 404);
+          }
+          if (resolvedId === undefined) throw createAxiosHttpError(config, 403);
+          return createMockResponse(config, { id: resolvedId });
+        });
+        await assert.rejects(
+          () => client.getConversationThreads(111, { resolveMerged: true }),
+          (e) => e instanceof HelpScoutApiError && e.status === expectedStatus
+        );
+        assert.strictEqual(apiRequests.length, count);
+      }
+    });
+
+    it("does not resolve thread listings by default, on other errors or on later pages", async function () {
+      for (const [options, status, secondPage] of [
+        [undefined, 404, false],
+        [{ resolveMerged: false }, 404, false],
+        [{ resolveMerged: true }, 403, false],
+        [{ resolveMerged: true }, 404, true],
+      ]) {
+        const { client, apiRequests } = setupMockClient(async (req, config) => {
+          if (secondPage && req.url.endsWith("/threads")) {
+            return createMockResponse(config, {
+              _embedded: { threads: [{ id: 9 }] },
+              _links: { next: { href: "?page=2" } },
+            });
+          }
+          throw createAxiosHttpError(config, status);
+        });
+        await assert.rejects(
+          () => client.getConversationThreads(111, options),
+          (e) => e instanceof HelpScoutApiError && e.status === status
+        );
+        assert.strictEqual(apiRequests.length, secondPage ? 2 : 1);
+      }
+    });
+
     it("sends a single v2 patch object and resolves without a response body", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
         createMockResponse(config, undefined, 204)

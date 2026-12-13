@@ -931,7 +931,8 @@ class HelpScoutClient {
     initialUrl: string,
     embeddedKey: string,
     params?: Record<string, any> | URLSearchParams,
-    options?: HelpScoutClient.PaginationOptions
+    options?: HelpScoutClient.PaginationOptions,
+    resolveFirstPage404?: () => Promise<string>
   ): Promise<T[]> {
     const maxPages = options?.maxPages;
     const delayMs = options?.delayMs ?? 0;
@@ -943,7 +944,25 @@ class HelpScoutClient {
     const allItems: T[] = [];
     const visitedUrls = new Set<string>();
 
-    let currentPage = await this.#fetchPage<T>(initialUrl, embeddedKey, params);
+    let currentPage: HelpScoutClient.PaginatedResponse<T>;
+    try {
+      currentPage = await this.#fetchPage<T>(initialUrl, embeddedKey, params);
+    } catch (error) {
+      if (
+        !resolveFirstPage404 ||
+        !(error instanceof HelpScoutApiError) ||
+        error.status !== 404
+      ) {
+        throw error;
+      }
+      const resolvedUrl = await resolveFirstPage404();
+      if (resolvedUrl === initialUrl) {
+        throw error;
+      }
+      // Retry once, before collecting any items. Later page errors must propagate.
+      initialUrl = resolvedUrl;
+      currentPage = await this.#fetchPage<T>(initialUrl, embeddedKey, params);
+    }
     allItems.push(...currentPage.items);
 
     if (currentPage.links.self?.href) {
@@ -1437,14 +1456,19 @@ class HelpScoutClient {
   /** Fetch all v3 thread pages in API order, including notes and events. */
   async getConversationThreads(
     conversationId: string | number,
-    options?: HelpScoutClient.PaginationOptions
+    options?: HelpScoutClient.GetConversationThreadsOptions
   ): Promise<HelpScoutClient.ConversationThread[]> {
-    return this.listAll<HelpScoutClient.ConversationThread>(
+    const id = resourceIdSegment(conversationId, "conversationId");
+    const threadsUrl = (value: string | number) =>
+      this.#resolveListEndpoint("threads", "conversations", value).url;
+    return this.#fetchAllPages<HelpScoutClient.ConversationThread>(
+      threadsUrl(id),
       "threads",
       undefined,
-      "conversations",
-      resourceIdSegment(conversationId, "conversationId"),
-      options
+      options,
+      options?.resolveMerged === true
+        ? async () => threadsUrl(await this.resolveConversationId(id))
+        : undefined
     );
   }
 
@@ -1622,6 +1646,7 @@ namespace HelpScoutClient {
   export type PaginatedResponse<T = any> = Types.PaginatedResponse<T>;
   export type PaginationOptions = Types.PaginationOptions;
   export type GetConversationOptions = Types.GetConversationOptions;
+  export type GetConversationThreadsOptions = Types.GetConversationThreadsOptions;
   export type ThreadAttachment = Types.ThreadAttachment;
   export type AddNoteOptions = Types.AddNoteOptions;
   export type ReplyCustomer = Types.ReplyCustomer;
@@ -1680,6 +1705,7 @@ export type {
   PaginatedResponse,
   PaginationOptions,
   GetConversationOptions,
+  GetConversationThreadsOptions,
   ThreadAttachment,
   AddNoteOptions,
   ReplyCustomer,

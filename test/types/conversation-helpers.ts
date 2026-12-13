@@ -7,6 +7,7 @@ import type {
   ConversationThreadAction,
   ConversationWithThreads,
   GetConversationOptions,
+  GetConversationThreadsOptions,
   Mailbox,
   ThreadActionEntities,
   ThreadAttachment,
@@ -26,8 +27,17 @@ async function readMergedConversation(id: string) {
   const embedded: ConversationWithThreads = await client.getConversation(plain.id, options);
   const full: HelpScoutClient.ConversationWithThreads = embedded;
   const events: ConversationMergeEvent[] = full._embedded.threads.filter(isConversationMergeEvent);
+  const paging: GetConversationThreadsOptions = { resolveMerged: true, maxPages: 2, delayMs: 1 };
+  const config: HelpScoutClient.GetConversationThreadsOptions = paging;
+  const threads: ConversationThread[] = await client.getConversationThreads(id, config);
   // @ts-expect-error Only threads can be embedded on a conversation.
   client.getConversation(id, { embed: "users" });
+  // @ts-expect-error This option applies only to thread listings.
+  client.getConversation(id, { resolveMerged: true });
+  // @ts-expect-error Merged thread resolution is a boolean opt-in.
+  client.getConversationThreads(id, { resolveMerged: "true" });
+  // @ts-expect-error Generic pagination options do not include merge resolution.
+  client.listAll("customers", undefined, undefined, undefined, { resolveMerged: true });
 }
 
 async function readConversation(oldId: string) {
