@@ -101,6 +101,14 @@ function isNumericId(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
 }
 
+function parseConversationId(value: unknown): number | undefined {
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value.trim())) {
+    return undefined;
+  }
+  const id = Number(value);
+  return isNumericId(id) ? id : undefined;
+}
+
 /** Match the event once, even when moved messages also carry the "merged" action. */
 export function isConversationMergeEvent(
   thread: Types.ConversationThread | null | undefined
@@ -191,6 +199,50 @@ function getOrigin(url: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function createdConversationIdFromLocation(
+  location: unknown,
+  endpoint: string
+): number | undefined {
+  if (typeof location !== "string") {
+    return undefined;
+  }
+
+  const value = location.trim();
+  if (!value || /[\\\s\x00-\x1f\x7f]/.test(value)) {
+    return undefined;
+  }
+
+  let collection: URL;
+  try {
+    collection = new URL(endpoint);
+  } catch {
+    return undefined;
+  }
+
+  // Compare the literal path so URL normalization cannot turn a path like
+  // conversations/123/threads/.. into a conversation detail URL.
+  const reference = value.split(/[?#]/, 1)[0];
+  // "//host/path" names its own host and takes the scheme of the request.
+  const absolute = reference.startsWith("//")
+    ? collection.protocol + reference
+    : reference;
+  const path = absolute.replace(/^https?:\/\/[^/@]+(?=\/)/i, "");
+  if (path !== absolute && getOrigin(absolute) !== collection.origin) {
+    return undefined;
+  }
+  const prefix = path.startsWith("/")
+    ? collection.pathname + "/"
+    : "conversations/";
+  // %2f and %2F are the same escape. Nothing else is normalized.
+  const upperCaseEscapes = (text: string) =>
+    text.replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase());
+  if (!upperCaseEscapes(path).startsWith(upperCaseEscapes(prefix))) {
+    return undefined;
+  }
+  const segment = path.slice(prefix.length).replace(/\/$/, "");
+  return parseConversationId(segment);
 }
 
 // The option can sit in the URL or in the request params that Axios appends to it.
@@ -1090,8 +1142,9 @@ class HelpScoutClient {
   }
 
   /**
-   * Returns the Resource-ID header as a number, like the IDs on conversation reads,
-   * or undefined if it is missing, blank or not a positive integer.
+   * Prefer Resource-ID, then read the conversation ID from the Location of the
+   * same 201 response. Return undefined if neither identifies a positive safe
+   * integer. The request goes through sendApiRequest(), not create().
    */
   async createConversation(
     payload: HelpScoutClient.CreateConversationPayload
@@ -1103,12 +1156,23 @@ class HelpScoutClient {
         message: "Creating a conversation requires a non-empty array of threads",
       });
     }
-    const resourceId = await this.create("conversations", payload);
-    if (typeof resourceId !== "string" || !/^[1-9]\d*$/.test(resourceId.trim())) {
-      return undefined;
+    const endpoint = this.options.baseUrl + "conversations";
+    const { status, headers } = await this.sendApiRequest(
+      "POST",
+      endpoint,
+      payload
+    );
+    const resourceId = parseConversationId(
+      getHeaderCaseInsensitive(headers, "resource-id")
+    );
+    // Location identifies the created resource only in a 201 response.
+    if (resourceId !== undefined || status !== 201) {
+      return resourceId;
     }
-    const id = Number(resourceId.trim());
-    return isNumericId(id) ? id : undefined;
+    return createdConversationIdFromLocation(
+      getHeaderCaseInsensitive(headers, "location"),
+      endpoint
+    );
   }
 
   async listPage<T = any>(

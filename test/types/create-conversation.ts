@@ -125,7 +125,7 @@ const phoneWithCc: CreateConversationThread = { type: "phone", ...content, custo
 const inbound: CreateConversationThread = { ...reply, type: "customer" };
 
 const result: Promise<number | undefined> = client.createConversation(chat);
-// @ts-expect-error A successful response can omit Resource-ID.
+// @ts-expect-error Neither Resource-ID nor Location is guaranteed to yield an ID.
 const guaranteed: Promise<number> = client.createConversation(payload);
 // @ts-expect-error The ID is a number, like the IDs on conversation reads.
 const header: Promise<string | undefined> = client.createConversation(payload);

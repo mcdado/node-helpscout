@@ -1730,6 +1730,22 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         assert.deepStrictEqual(apiRequests[0].data, body);
       });
 
+      it("keeps the raw Resource-ID contract for create() and notes even with Location", async function () {
+        for (const resourceId of [undefined, "701"]) {
+          const { client, apiRequests } = setupMockClient(async (_req, config) =>
+            createMockResponse(config, {}, 201, {
+              "Resource-ID": resourceId,
+              Location: "/v2/conversations/123",
+            })
+          );
+          const created = await client.create("conversations", payload);
+          const note = await client.addNoteToConversation(55, "Note");
+          assert.strictEqual(created, resourceId);
+          assert.strictEqual(note, resourceId);
+          assert.strictEqual(apiRequests.length, 2);
+        }
+      });
+
       it("posts the payload unchanged to v2 and returns the conversation Resource-ID", async function () {
         const { client, apiRequests } = setupMockClient(async (_req, config) =>
           createMockResponse(config, { threadIds: [101, 102] }, 201, {
@@ -1764,32 +1780,189 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         assert.deepStrictEqual(apiRequests[0].data, conversation);
       });
 
-      it("returns undefined without replaying a successful POST when Resource-ID is absent, blank or not a positive integer", async function () {
+      async function checkCreatedId(headers, expected, options, status = 201) {
+        const { client, apiRequests, authRequests } = setupMockClient(
+          async (_req, config) =>
+            createMockResponse(config, { threadIds: [5541] }, status, headers),
+          options
+        );
+        const id = await client.createConversation(payload);
+        assert.strictEqual(id, expected, JSON.stringify(headers));
+        assert.strictEqual(authRequests.length, 1);
+        assert.strictEqual(apiRequests.length, 1);
+        assert.strictEqual(apiRequests[0].method, "POST");
+        assert.strictEqual(
+          apiRequests[0].fullUrl,
+          client.options.baseUrl + "conversations"
+        );
+        assert.deepStrictEqual(apiRequests[0].data, payload);
+      }
+
+      it("reads the documented 201 Location without following it or repeating the POST", async function () {
+        await checkCreatedId(
+          {
+            Location: "https://api.helpscout.net/v2/conversations/123",
+            "Web-Location": "https://secure.helpscout.net/conversation/123/89",
+          },
+          123
+        );
+      });
+
+      it("prefers a valid Resource-ID when Location identifies a different conversation", async function () {
+        await checkCreatedId(
+          { "Resource-ID": " 700 ", Location: "/v2/conversations/123" },
+          700
+        );
+      });
+
+      it("falls back to a relative Location for unusable Resource-ID values", async function () {
+        for (const value of ["", " ", "abc", "0", "1.5", "1e2", "9007199254740993"]) {
+          await checkCreatedId(
+            { "resource-id": value, lOcAtIoN: "/v2/conversations/456" },
+            456
+          );
+        }
+      });
+
+      it("matches the configured write origin and base path, including a proxy prefix", async function () {
+        const options = {
+          baseUrl: "https://proxy.example.com:8443/help/v2",
+          baseUrlV3: "https://read.example.com/v3",
+        };
+        await checkCreatedId(
+          { location: `${options.baseUrl}/conversations/${Number.MAX_SAFE_INTEGER}` },
+          Number.MAX_SAFE_INTEGER,
+          options
+        );
+        await checkCreatedId({ location: "/help/v2/conversations/42/" }, 42, options);
+        await checkCreatedId(
+          { location: "conversations/42?embed=threads#top" },
+          42,
+          options
+        );
+        for (const location of [
+          "https://api.helpscout.net/v2/conversations/42",
+          "https://read.example.com/help/v2/conversations/42",
+          "https://proxy.example.com/help/v2/conversations/42",
+          "/v2/conversations/42",
+          "/help/v3/conversations/42",
+        ]) {
+          await checkCreatedId({ location }, undefined, options);
+        }
+      });
+
+      it("checks the host of a protocol-relative Location", async function () {
+        await checkCreatedId(
+          { location: "//api.helpscout.net/v2/conversations/123" },
+          123
+        );
+        const options = { baseUrl: "https://proxy.example.com//v2" };
+        await checkCreatedId(
+          { location: "https://proxy.example.com//v2/conversations/7" },
+          7,
+          options
+        );
+        for (const location of [
+          "//v2/conversations/7",
+          "//proxy.example.com/v2/conversations/7",
+          "//user@proxy.example.com//v2/conversations/7",
+        ]) {
+          await checkCreatedId({ location }, undefined, options);
+        }
+      });
+
+      it("matches percent-escapes in the base path whatever their case", async function () {
+        const options = { baseUrl: "https://proxy.example.com/a%2fb/v2" };
+        await checkCreatedId({ location: "/a%2Fb/v2/conversations/7" }, 7, options);
+        await checkCreatedId({ location: "/a%2fb/v2/conversations/7" }, 7, options);
+        await checkCreatedId({ location: "/a/b/v2/conversations/7" }, undefined, options);
+        await checkCreatedId({ location: "/a%2Fb/v2/conversations/%37" }, undefined, options);
+      });
+
+      it("reads Location only from a 201 and Resource-ID from any success", async function () {
+        for (const status of [200, 202, 204]) {
+          await checkCreatedId(
+            { location: "/v2/conversations/9" },
+            undefined,
+            undefined,
+            status
+          );
+          await checkCreatedId(
+            { "resource-id": "700", location: "/v2/conversations/9" },
+            700,
+            undefined,
+            status
+          );
+        }
+      });
+
+      it("does not call an overridden create()", async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, {}, 201, { "resource-id": "700" })
+        );
+        client.create = async () => "555";
+        assert.strictEqual(await client.createConversation(payload), 700);
+        assert.strictEqual(apiRequests.length, 1);
+      });
+
+      it("returns undefined when neither header reliably identifies the conversation", async function () {
         for (const headers of [
           {},
           { "resource-id": " " },
           { "resource-id": "abc" },
           { "resource-id": "0" },
           { "resource-id": "9007199254740993" },
+          { "resource-id": "12x", location: "/v2/customers/123" },
+          { location: ["/v2/conversations/123", "/v2/conversations/456"] },
+          { "Web-Location": "https://secure.helpscout.net/conversation/123/89" },
         ]) {
-          const { client, apiRequests } = setupMockClient(async (_req, config) =>
-            createMockResponse(config, { threadIds: [101] }, 201, headers)
-          );
-          assert.strictEqual(await client.createConversation(payload), undefined);
-          assert.strictEqual(apiRequests.length, 1);
-          assert.deepStrictEqual(apiRequests[0].data, payload);
+          await checkCreatedId(headers, undefined);
+        }
+        for (const location of [
+          " ",
+          "http://[bad",
+          "https:///api.helpscout.net/v2/conversations/123",
+          "https://foreign.example.com/v2/conversations/123",
+          "http://api.helpscout.net/v2/conversations/123",
+          "https://user@api.helpscout.net/v2/conversations/123",
+          "//foreign.example.com/v2/conversations/123",
+          "/v2\\conversations\\123",
+          "/v3/conversations/123",
+          "/v2/customers/123",
+          "/v2/conversations/123/threads/456",
+          "/v2/conversations/123/threads/..",
+          "/v2/conversations/123/../456",
+          "/v2/conversations/123/%2e",
+          "/v2/conversations/123 ?other=456",
+          "/v2/conversations/123, /v2/conversations/456",
+          "/v2/conversations?id=123",
+          "/v2/conversations/#123",
+          "123",
+          "/v2/conversations/0",
+          "/v2/conversations/01",
+          "/v2/conversations/-1",
+          "/v2/conversations/1.5",
+          "/v2/conversations/1e2",
+          "/v2/conversations/123abc",
+          "/v2/conversations/9007199254740992",
+        ]) {
+          await checkCreatedId({ location }, undefined);
         }
       });
 
-      it("propagates API errors without retrying a failed POST on 503", async function () {
-        const { client, apiRequests } = setupMockClient(async (_req, config) => {
-          throw createAxiosHttpError(config, 503);
-        });
-        await assert.rejects(
-          () => client.createConversation(payload),
-          (err) => err instanceof HelpScoutApiError && err.status === 503
-        );
-        assert.strictEqual(apiRequests.length, 1);
+      it("propagates 301 and 503 errors without following Location or retrying the POST", async function () {
+        for (const status of [301, 503]) {
+          const { client, apiRequests } = setupMockClient(async (_req, config) => {
+            throw createAxiosHttpError(config, status, {}, {
+              location: "/v2/conversations/123",
+            });
+          });
+          await assert.rejects(
+            () => client.createConversation(payload),
+            (err) => err instanceof HelpScoutApiError && err.status === status
+          );
+          assert.strictEqual(apiRequests.length, 1);
+        }
       });
     });
 

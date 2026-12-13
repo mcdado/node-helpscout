@@ -317,7 +317,8 @@ await client.create(
 );
 ```
 
-`create()` returns the value of the `Resource-ID` response header when present, or `undefined` when omitted.
+`create()`, `addNoteToConversation()` and `addReplyToConversation()` return the raw `Resource-ID` header
+or `undefined` when it is absent. Only `createConversation()` also checks `Location`.
 
 ## list(), listPage(), and listAll();
 
@@ -561,7 +562,7 @@ await client.delete("emails", 123456789, "customers", 987654321);
 ## createConversation();
 
 Creates a [conversation](https://developer.helpscout.com/mailbox-api/endpoints/conversations/create/) with 1 to 100
-threads (`POST /v2/conversations`). The helper passes the body directly to `create("conversations", payload)`.
+threads (`POST /v2/conversations`).
 Your application supplies the inbox, conversation type, status and thread content.
 
 **Include at least one thread of type `customer`, `reply`, `chat` or `phone`.** A note can come first. Help Scout
@@ -593,16 +594,23 @@ const payload: CreateConversationPayload = {
 
 const conversationId = await client.createConversation(payload);
 if (conversationId === undefined) {
-  console.warn("Conversation created without a Resource-ID header.");
+  console.warn("Conversation created, but its ID could not be determined.");
 }
 ```
 
-The return type is `Promise<number | undefined>`. The ID comes from the `Resource-ID` header and is converted to a
-number, so it compares equal to `Conversation.id` and to the result of `resolveConversationId()`. The generic
-`create()` returns the header as a string. A successful response with a missing, blank or non-numeric header yields
-`undefined`. Check for the created conversation before submitting again to
-avoid duplicates. For the full response, including `data.threadIds`, use
-`client.sendApiRequest("POST", "conversations", payload)` instead.
+The return type is `Promise<number | undefined>`. Help Scout can include `Resource-ID`, `Location` or
+both in a [`201 Created` response](https://developer.helpscout.com/mailbox-api/overview/status_codes/).
+The helper prefers a valid `Resource-ID`. If it is missing or invalid and the status is `201`, the helper
+reads the ID from `Location` in the same response. For example,
+`https://api.helpscout.net/v2/conversations/123` yields the number `123`. The absolute or relative URL
+must point to `conversations/{id}` under the configured `baseUrl`, including its origin and path prefix.
+The ID must be a positive safe integer.
+
+The helper sends the request with `sendApiRequest()`. It does not call `create()`, so overriding or
+stubbing `create()` does not change it. It never follows `Location` or repeats a successful POST. If neither header provides a reliable
+conversation ID, it returns `undefined`. Check for the created conversation before submitting again to
+avoid duplicates. If you need the full response, including `data.threadIds`, make the original request
+with `client.sendApiRequest("POST", "conversations", payload)` instead.
 
 TypeScript checks the payload shape at compile time. After checking the thread array, the helper forwards
 the payload unchanged. The generic `create()` skips this check.
