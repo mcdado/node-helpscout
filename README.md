@@ -206,6 +206,8 @@ Help Scout's Mailbox API selectively exposes performance-optimized **v3** endpoi
 | [`GET /v3/conversations/search`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/search-v3/) | `search("conversations", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
 | `GET /v3/conversations/{id}` | `getConversation(id, options)`, `resolveConversationId(id)` or `get("conversations", id, embed)` | Single resource |
 | `GET /v3/conversations/{id}/threads` | `getConversationThreads(id, options)`, `list("threads", params, "conversations", id)` or `get("conversations", id, undefined, "threads")` | Page (`page`, `_links.next`) |
+| [`GET /v3/system-users`](https://developer.helpscout.com/mailbox-api/endpoints/system-users/list-system-users/) | `list("system-users", params)` / `listPage(...)` / `listAll(...)` | Page (`page`, `_links.next`) |
+| [`GET /v3/system-users/{id}`](https://developer.helpscout.com/mailbox-api/endpoints/system-users/get-system-user/) | `get("system-users", id)` | Single resource |
 
 All other endpoints — including OAuth2 (`/v2/oauth2/token`), mailboxes, views, folders, `GET /v2/customers/{id}`,
 organization sub-resources (`/v2/organizations/{id}/customers` and `/conversations`), users, tags, webhooks,
@@ -264,13 +266,14 @@ Use the public response types with the generic methods. They describe the JSON r
 available through both named type imports and the client namespace.
 
 ```ts
-import type { Conversation, Customer, Mailbox, User } from "node-helpscout";
+import type { Conversation, Customer, Mailbox, SystemUser, User } from "node-helpscout";
 
 const conversation = await client.get<Conversation>("conversations", 42, "threads");
 const byNumber = await client.getConversationByNumber(1234);
 const customers = await client.list<Customer>("customers", { lastName: "Example" });
 const firstEmail = customers[0]?._embedded?.emails?.[0]?.value;
 const users = await client.listAll<User>("users");
+const systemUsers = await client.list<SystemUser>("system-users", { page: 1 });
 const inboxes = await client.listAll<Mailbox>("mailboxes");
 const author: HelpScoutClient.ConversationPerson | undefined = conversation.createdBy;
 ```
@@ -289,6 +292,9 @@ Use [`Customer`](https://developer.helpscout.com/mailbox-api/endpoints/customers
 `email` or `phone` field: read `_embedded.emails` and `_embedded.phones`.
 The [User](https://developer.helpscout.com/mailbox-api/endpoints/users/get/) and
 [Mailbox](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/get/) types describe the v2 resources.
+Use `SystemUser` for [List System Users](https://developer.helpscout.com/mailbox-api/endpoints/system-users/list-system-users/)
+and [Get System User](https://developer.helpscout.com/mailbox-api/endpoints/system-users/get-system-user/).
+These v3 records have `type: "system_user"` and can omit `email`, `mention` and `photoUrl`.
 
 # HTTP Methods
 
@@ -432,6 +438,10 @@ const items = await client.list(
 
 For nested collections, supply [both parent arguments](#parent-resources).
 
+The top-level `system-users` collection accepts a numeric `page` in `ListSystemUsersParams`.
+The SDK reads `_embedded.system_users` on this v3 endpoint. Custom nested collections named
+`system-users` keep their own filters and the `system-users` key.
+
 For known v3 paths, TypeScript checks object filters even with an explicit item type such as
 `list<Conversation>()`. The ID filters (`inboxId`, `contactId`, `assignedId` and `number`) accept numbers or
 strings, so a value read from configuration or a URL needs no conversion. TypeScript does not check the
@@ -447,6 +457,9 @@ length still apply.
 
 Custom paths can infer the resource name. When specifying an item type for a path outside the built-in
 list signatures, supply both type arguments, for example `client.list<MyRow, "custom">("custom", { flag: true })`.
+TypeScript trims surrounding whitespace and slashes from inferred or explicitly typed resource paths
+when choosing filters. With just the item type, prefer the canonical path, for example
+`client.list<SystemUser>("system-users", { page: 1 })`.
 For nested paths, the parent determines whether `threads` uses conversation pagination or `address`
 is a single customer address. For a custom parent, let TypeScript infer both names or specify the
 parent type too, as in `client.list<MyRow, "threads", "extension">("threads", { cursor }, "extension", 7)`.
@@ -484,7 +497,7 @@ const threads = await client.list(
 
 ### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
 
-`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages.
+`listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `system-users`, `users`, `mailboxes`). It returns `null` when there are no more pages.
 
 All three list methods read the HAL collections for [user statuses](https://developer.helpscout.com/mailbox-api/endpoints/users/status/list/),
 [team members](https://developer.helpscout.com/mailbox-api/endpoints/teams/list-team-members/) and

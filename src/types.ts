@@ -161,7 +161,9 @@ export type ListConversationsParams = OnlyParams<ConversationFilters & InboxFilt
 export type ListCustomersParams = OnlyParams<CustomerFilters>;
 export type SearchConversationsParams = OnlyParams<ConversationQueryOptions>;
 export type SearchCustomersParams = OnlyParams<{ cursor?: string }>;
-export type ListThreadsParams = OnlyParams<{ page?: number }>;
+type PageParams = OnlyParams<{ page?: number }>;
+export type ListThreadsParams = PageParams;
+export type ListSystemUsersParams = PageParams;
 
 export type SearchQueryParams =
   | SearchConversationsParams
@@ -187,6 +189,7 @@ export type NormalizedResource<R extends string> =
 interface ListParams {
   conversations: ListConversationsParams;
   customers: ListCustomersParams;
+  "system-users": ListSystemUsersParams;
   "conversations/search": OnlyParams<ConversationQueryOptions & { query: string }>;
   "customers/search": OnlyParams<{ query: string; cursor?: string }>;
 }
@@ -652,6 +655,23 @@ export interface User {
   jobTitle?: string;
   phone?: string;
   alternateEmails?: string[];
+  _links?: HalLinks;
+}
+
+/** A system user returned by the v3 list and detail endpoints. */
+export interface SystemUser {
+  id: number;
+  type: "system_user";
+  firstName: string;
+  lastName: string;
+  initials: string;
+  timezone: string;
+  role: string;
+  createdAt: string;
+  updatedAt: string;
+  email?: string;
+  mention?: string;
+  photoUrl?: string;
   _links?: HalLinks;
 }
 

@@ -8,10 +8,12 @@ import type {
   ListConversationsParams,
   ListCustomersParams,
   ListParamsForResource,
+  ListSystemUsersParams,
   PaginatedResponse,
   SearchConversationsParams,
   SearchCustomersParams,
   SearchResource,
+  SystemUser,
   User,
 } from "node-helpscout";
 
@@ -188,8 +190,38 @@ client.listAll<ConversationThread>("threads", { cursor: "next" }, "conversations
 // @ts-expect-error The direct thread path is also page-based.
 client.list("conversations/42/threads", { cursor: "next" });
 
+// Only the top-level system-users path selects the v3 page filter.
+const systemParams: ListSystemUsersParams = { page: 2 };
+const systemPage: HelpScoutClient.ListSystemUsersParams = systemParams;
+const systemUsers: Promise<SystemUser[]> = client.list<SystemUser>("system-users", systemPage);
+const systemUser: Promise<HelpScoutClient.SystemUser> = client.get<SystemUser>("system-users", 7);
+client.list<SystemUser>(" system-users ", systemPage);
+client.listPage<SystemUser, "\t/system-users/\n">("\t/system-users/\n", systemPage);
+client.listPage(" /\u00a0/system-users// \n", { page: 1 });
+client.list<{ id: number }>("system-users", { page: 2 });
+client.listAll<{ id: number }>("/system-users/", undefined, undefined, undefined, { maxPages: 1 });
+client.listPage("system-users");
+client.list("system-users", new URLSearchParams({ page: "1" }));
+// @ts-expect-error Page numbers in object filters must be numeric.
+client.list("system-users", { page: "abc" });
+// @ts-expect-error An explicit item type must not weaken the page check.
+client.list<SystemUser>("system-users", { page: "2" });
+// @ts-expect-error Padded paths in the explicit item overload still check page types.
+client.listPage<SystemUser>(" /system-users/ ", { page: "2" });
+// @ts-expect-error System users have no cursor.
+client.listPage("/system-users/", { cursor: "next" });
+// @ts-expect-error System users cannot be filtered by inbox.
+client.listAll<SystemUser>("system-users", { inboxId: 7 }, undefined, undefined, { maxPages: 2 });
+const mixedPage = { page: 1, status: "active" };
+// @ts-expect-error A valid page cannot hide a conversation-only filter.
+client.listPage("system-users", mixedPage);
+// @ts-expect-error Unicode whitespace and slashes do not bypass the numeric page check.
+const badPage: ListParamsForResource<" /\u00a0/system-users// \n"> = { page: false };
+
 // Other resources, nested v2 routes, raw queries and custom paths stay open.
 client.list<User>("users", { mailbox: 42, page: 2 });
+client.list("system-users", { cursor: "next" }, "extension", 7);
+client.listPage("extension/7/system-users", { custom: true });
 client.listAll<Customer>("customers", { page: 1 }, "organizations", 7);
 client.list("conversations", { page: 2 }, "organizations", 7);
 client.listPage<{ id: number }>("saved-replies", { includeChatReplies: true }, "mailboxes", 7);

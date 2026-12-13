@@ -8,10 +8,31 @@ import type {
   Customer,
   HalLink,
   HalLinks,
+  SystemUser,
   ThreadState,
 } from "node-helpscout";
 
 declare const client: HelpScoutClient;
+
+// The v3 examples omit email, mention and photoUrl.
+const actor: SystemUser = {
+  id: 7,
+  type: "system_user",
+  firstName: "AI Agent",
+  lastName: "",
+  initials: "AA",
+  timezone: "UTC",
+  role: "user",
+  createdAt: "2026-04-22T15:17:33Z",
+  updatedAt: "2026-04-22T15:17:33Z",
+};
+const systemActor: HelpScoutClient.SystemUser = actor;
+const actorKind: "system_user" = systemActor.type;
+const actorEmail: string | undefined = systemActor.email;
+// @ts-expect-error A system user can have no email address.
+const requiredEmail: string = systemActor.email;
+// @ts-expect-error A regular user has a different discriminator.
+const regular: SystemUser = { ...actor, type: "user" };
 
 const created = client.create("customers", { firstName: "Alex" });
 const note = client.addNoteToConversation(42, "Checked", { status: "open" });

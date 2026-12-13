@@ -907,6 +907,105 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
     });
 
+    it("routes List and Get System Users to /v3/system-users with page pagination", async function () {
+      const page = (number) => ({
+        _embedded: { system_users: [{ id: 150000 + number, type: "system_user" }] },
+        _links:
+          number === 1
+            ? { next: { href: "https://api.helpscout.net/v3/system-users?page=2" } }
+            : {},
+        page: { number, size: 1, totalElements: 2, totalPages: 2 },
+      });
+      const { client, apiRequests } = setupMockClient(async (req, config) =>
+        createMockResponse(
+          config,
+          req.url.endsWith("/155250")
+            ? { id: 155250, type: "system_user" }
+            : page(req.url.includes("page=2") ? 2 : 1)
+        )
+      );
+
+      const first = await client.listPage("/system-users/", { page: 1 });
+      assert.deepStrictEqual(first.items, [{ id: 150001, type: "system_user" }]);
+      assert.strictEqual(first.page.totalPages, 2);
+      // A page that was serialized loses its private key and infers it from the URL.
+      const second = await client.fetchNextPage(JSON.parse(JSON.stringify(first)));
+      assert.deepStrictEqual(second.items, [{ id: 150002, type: "system_user" }]);
+      const all = await client.listAll("system-users");
+      assert.deepStrictEqual(all.map((user) => user.id), [150001, 150002]);
+      const one = await client.get("system-users", 155250);
+      assert.strictEqual(one.id, 155250);
+
+      assert.deepStrictEqual(apiRequests.map((req) => req.url), [
+        "https://api.helpscout.net/v3/system-users",
+        "https://api.helpscout.net/v3/system-users?page=2",
+        "https://api.helpscout.net/v3/system-users",
+        "https://api.helpscout.net/v3/system-users?page=2",
+        "https://api.helpscout.net/v3/system-users/155250",
+      ]);
+      assert.deepStrictEqual(apiRequests[0].params, { page: 1 });
+    });
+
+    it("keeps the original HAL key for nested collections named system-users", async function () {
+      const baseUrl = "https://proxy.example.com/api/v2/";
+      const url = baseUrl + "extension/7/system-users";
+      const { client } = setupMockClient(async (req, config) => {
+        const second = req.url === url + "?page=2";
+        assert.ok(second || req.url === url);
+        return createMockResponse(config, {
+          _embedded: { "system-users": [{ id: second ? 2 : 1 }] },
+          _links: second ? {} : { next: { href: url + "?page=2" } },
+        });
+      }, { baseUrl });
+
+      const args = ["system-users", undefined, "extension", 7];
+      assert.deepStrictEqual(await client.list(...args), [{ id: 1 }]);
+      const first = await client.listPage("extension/7/system-users");
+      assert.deepStrictEqual(first.items, [{ id: 1 }]);
+      for (const page of [first, JSON.parse(JSON.stringify(first))]) {
+        const next = await client.fetchNextPage(page);
+        assert.deepStrictEqual(next.items, [{ id: 2 }]);
+      }
+      assert.deepStrictEqual(await client.listAll(...args), [{ id: 1 }, { id: 2 }]);
+    });
+
+    it("infers system_users only for the configured v3 endpoint on serialized pages", async function () {
+      const baseUrl = "https://v2.example.com/api/";
+      const baseUrlV3 = "https://v3.example.com/api/";
+      const { client } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {
+          _embedded: { system_users: [{ id: 3 }], "system-users": [{ id: 2 }] },
+        }), { baseUrl, baseUrlV3 }
+      );
+      for (const [url, id] of [
+        [baseUrlV3 + "system-users/", 3],
+        [baseUrl + "system-users", 2],
+        [baseUrlV3 + "extension/7/system-users", 2],
+      ]) {
+        const next = await client.fetchNextPage({ hasMore: true, nextUrl: url + "?page=2" });
+        assert.deepStrictEqual(next.items, [{ id }]);
+      }
+    });
+
+    it("trims slashes and whitespace on both ends when routing list requests", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {
+          _embedded: { customers: [], conversations: [], threads: [], system_users: [{ id: 1 }] },
+        })
+      );
+      await client.list(" customers ");
+      await client.listPage(" /conversations/ ", { status: "active" });
+      await client.listAll(" threads ", { page: 1 }, "\t/conversations/\n", 7);
+      const users = await client.list(" /\u00a0/system-users// \n", { page: 1 });
+      assert.deepStrictEqual(users, [{ id: 1 }]);
+      assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
+        "/v3/customers",
+        "/v3/conversations",
+        "/v3/conversations/7/threads",
+        "/v3/system-users",
+      ]);
+    });
+
     it("keeps non-v3 resources and sub-resources on /v2/", async function () {
       const { client, apiRequests } = setupMockClient(async (req, config) => {
         if (req.url.includes("/mailboxes/5/folders")) {

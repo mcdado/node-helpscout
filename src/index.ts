@@ -147,7 +147,8 @@ type V2ListPath =
 type V3ListResource =
   | Types.SearchResource
   | `${Types.SearchResource}/search`
-  | `conversations/${string}/threads`;
+  | `conversations/${string}/threads`
+  | "system-users";
 
 type ChildPath<R extends string, Known extends string> = string extends R
   ? Path<Known>
@@ -485,10 +486,25 @@ function preserveThreadEmbed(
   return target.href;
 }
 
-function inferEmbeddedKeyFromUrl(url: string, baseUrl: string): string {
+function inferEmbeddedKeyFromUrl(
+  url: string,
+  baseUrl: string,
+  baseUrlV3: string
+): string {
   try {
     const parsed = new URL(url, baseUrl);
     const pathname = normalizeSegment(parsed.pathname);
+    // A custom collection can share the last segment, even on a different
+    // origin with the same base path. Only the v3 endpoint uses an underscore.
+    if (pathname === "system-users" || pathname.endsWith("/system-users")) {
+      const endpoint = new URL("system-users", baseUrlV3);
+      if (
+        parsed.origin === endpoint.origin &&
+        pathname === normalizeSegment(endpoint.pathname)
+      ) {
+        return "system_users";
+      }
+    }
     if (
       pathname.endsWith("/conversations/search") ||
       pathname === "conversations/search"
@@ -1087,10 +1103,14 @@ class HelpScoutClient {
         };
       }
 
-      if (/^conversations\/[^/]+\/threads$/.test(normalizedResource)) {
+      // These v3 collections use page numbers instead of cursors.
+      if (
+        normalizedResource === "system-users" ||
+        /^conversations\/[^/]+\/threads$/.test(normalizedResource)
+      ) {
         return {
           url: this.options.baseUrlV3 + normalizedResource,
-          embeddedKey: "threads",
+          embeddedKey: normalizedResource === "system-users" ? "system_users" : "threads",
         };
       }
     }
@@ -1129,8 +1149,11 @@ class HelpScoutClient {
       normalizedSubResource === "threads" &&
       !hasSubResourceId;
 
+    const isV3SystemUser =
+      normalizedResource === "system-users" && !hasSubResource;
+
     const baseUrl =
-      isV3GetConversation || isV3ListThreads
+      isV3GetConversation || isV3ListThreads || isV3SystemUser
         ? this.options.baseUrlV3
         : this.options.baseUrl;
 
@@ -1459,7 +1482,7 @@ class HelpScoutClient {
     const resolvedEmbeddedKey =
       embeddedKey ??
       (prevPage as any)[EMBEDDED_KEY_SYMBOL] ??
-      inferEmbeddedKeyFromUrl(nextUrl, this.options.baseUrl);
+      inferEmbeddedKeyFromUrl(nextUrl, this.options.baseUrl, this.options.baseUrlV3);
 
     return await this.#fetchPage<T>(nextUrl, resolvedEmbeddedKey);
   }
@@ -1783,6 +1806,7 @@ namespace HelpScoutClient {
   export type ListCustomersParams = Types.ListCustomersParams;
   export type SearchCustomersParams = Types.SearchCustomersParams;
   export type ListThreadsParams = Types.ListThreadsParams;
+  export type ListSystemUsersParams = Types.ListSystemUsersParams;
   export type SearchQueryParams = Types.SearchQueryParams;
   export type QueryParams = Types.QueryParams;
   export type ListParamsForResource<R extends string> =
@@ -1818,6 +1842,7 @@ namespace HelpScoutClient {
   export type Customer = Types.Customer;
   export type CustomerAddress = Types.CustomerAddress;
   export type User = Types.User;
+  export type SystemUser = Types.SystemUser;
   export type Mailbox = Types.Mailbox;
   export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
   export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
@@ -1851,6 +1876,7 @@ export type {
   ListCustomersParams,
   SearchCustomersParams,
   ListThreadsParams,
+  ListSystemUsersParams,
   SearchQueryParams,
   QueryParams,
   ListParamsForResource,
@@ -1885,6 +1911,7 @@ export type {
   Customer,
   CustomerAddress,
   User,
+  SystemUser,
   Mailbox,
   HelpScoutValidationErrorCode,
   HelpScoutApiErrorDetail,
