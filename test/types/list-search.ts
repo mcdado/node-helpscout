@@ -3,6 +3,7 @@ import type {
   Conversation,
   ConversationThread,
   Customer,
+  CustomerAddress,
   CustomFieldFilter,
   ListConversationsParams,
   ListCustomersParams,
@@ -171,7 +172,29 @@ declare const customerId: number;
 client.list<{ id: number }>(`customers/${customerId}/emails`);
 client.list<{ id: number }>(`customers/${id}/emails`, { page: 2 });
 client.listAll<{ id: number }>(`/customers/${id}/social-profiles/`);
+client.listPage<{ id: number }>("phones", undefined, "customers", id);
 client.listPage<{ id: number }>(`mailboxes/${id}/folders`);
+client.listAll<{ id: number }>(
+  `customers/${id}/emails`, undefined, undefined, undefined, { maxPages: 1 }
+);
+
+// A customer has a single address. Read it with get() for either ID type.
+const address: Promise<CustomerAddress> = client.get("customers", id, undefined, "address");
+const byId: Promise<HelpScoutClient.CustomerAddress> =
+  client.get("customers", customerId, undefined, "address");
+// @ts-expect-error The address response is an object, not a collection.
+const addresses: Promise<CustomerAddress[]> = client.get("customers", id, undefined, "address");
+// @ts-expect-error A string ID does not make the address a list.
+client.list<CustomerAddress>(`customers/${id}/address`);
+// @ts-expect-error The numeric path must also exclude the address.
+client.listPage<CustomerAddress>(`customers/${customerId}/address`);
+// @ts-expect-error The same restriction applies when the path is inferred.
+client.listAll("/customers/42/address/");
+// @ts-expect-error Using the parent arguments still targets a single address.
+client.list("address", undefined, "customers", id);
+// @ts-expect-error An explicit item type cannot turn an address into a collection.
+client.listAll<CustomerAddress>("address", undefined, "customers", customerId);
+
 // @ts-expect-error A string ID does not open the customer search path.
 client.list<Customer>("customers/search/", { cursor: "next" });
 // @ts-expect-error A dynamic path with only an item type needs the second type argument.

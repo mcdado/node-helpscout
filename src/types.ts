@@ -184,11 +184,13 @@ interface ListParams {
 }
 
 export type ListParamsForResource<R extends string> =
-  TrimSlashes<R> extends keyof ListParams
-    ? ListParams[TrimSlashes<R>]
-    : TrimSlashes<R> extends `conversations/${string}/threads`
-      ? ListThreadsParams
-      : QueryParams;
+  TrimSlashes<R> extends `customers/${string}/address`
+    ? never
+    : TrimSlashes<R> extends keyof ListParams
+      ? ListParams[TrimSlashes<R>]
+      : TrimSlashes<R> extends `conversations/${string}/threads`
+        ? ListThreadsParams
+        : QueryParams;
 
 export interface HalLink {
   href: string;
@@ -581,6 +583,16 @@ interface CustomerContact {
   _links?: HalLinks;
 }
 
+/** Single address returned by GET /v2/customers/{id}/address or embedded in a customer. */
+export interface CustomerAddress {
+  lines?: string[];
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+  _links?: HalLinks;
+}
+
 /** Directory entry returned by v3 List/Search Customers and v2 Get Customer. */
 export interface Customer
   extends Omit<ConversationCustomer, "id" | "email" | "gender"> {
@@ -597,13 +609,7 @@ export interface Customer
     chats?: CustomerContact[];
     social_profiles?: CustomerContact[];
     websites?: Array<Omit<CustomerContact, "type">>;
-    address?: {
-      lines?: string[];
-      city?: string;
-      state?: string;
-      postalCode?: string;
-      country?: string;
-    };
+    address?: CustomerAddress;
     properties?: Array<{
       slug: string;
       name: string;

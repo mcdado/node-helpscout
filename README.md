@@ -513,6 +513,11 @@ const resource = await client.get(
 
 **subResourceId:** Optional ID of a specific sub-resource item (e.g., a custom view ID under a mailbox).
 
+Use `get("customers", customerId, undefined, "address")` for the
+[customer address](https://developer.helpscout.com/mailbox-api/endpoints/customers/address/get/).
+Help Scout returns a single object. TypeScript infers `Promise<CustomerAddress>` for this call.
+Use the list methods for collections such as `emails` and `phones`.
+
 **Examples:**
 
 ```js

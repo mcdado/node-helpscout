@@ -83,14 +83,17 @@ interface ResolvedGetEndpoint {
 }
 
 type QueryInput<P> = P | string | URLSearchParams;
-type ListCall<R extends string, P = Types.ListParamsForResource<R>> = [
-  resource: R,
-  ...params: [P] extends [{ query: string }]
-    ? [queryParams: QueryInput<P>]
-    : [queryParams?: QueryInput<P> | null],
-  parentResource?: undefined,
-  parentResourceId?: undefined,
-];
+type ListCall<R extends string, P = Types.ListParamsForResource<R>> =
+  [P] extends [never]
+    ? never
+    : [
+        resource: R,
+        ...params: [P] extends [{ query: string }]
+          ? [queryParams: QueryInput<P>]
+          : [queryParams?: QueryInput<P> | null | undefined],
+        parentResource?: undefined,
+        parentResourceId?: undefined,
+      ];
 
 type ChildListCall<R extends string, P, Parent extends string = string> = [
   resource: R,
@@ -111,19 +114,17 @@ type V2Resource =
   | "users"
   | "webhooks"
   | "workflows";
-type CustomerSubResource =
-  | "address"
+type CustomerCollection =
   | "chats"
   | "emails"
   | "phones"
   | "social-profiles"
   | "websites";
-// A string customer ID needs a known sub-resource, which keeps customers/search typed.
+// Both numeric and string IDs use the same collections. Address is a single object.
 type V2ListPath =
   | V2Resource
   | `${V2Resource}/${string}`
-  | `customers/${number}/${string}`
-  | `customers/${string}/${CustomerSubResource}`;
+  | `customers/${string}/${CustomerCollection}`;
 type V3ListResource =
   | Types.SearchResource
   | `${Types.SearchResource}/search`
@@ -133,14 +134,16 @@ type KnownListArguments =
   | { [K in V3ListResource]: ListCall<Path<K>> }[V3ListResource]
   | ListCall<Path<V2ListPath>>
   | ChildListCall<Path<"threads">, Types.ListThreadsParams, Path<"conversations">>
-  | ChildListCall<string, Types.QueryParams, Path<V2Resource | "customers">>;
+  | ChildListCall<Path<CustomerCollection>, Types.QueryParams, Path<"customers">>
+  | ChildListCall<string, Types.QueryParams, Path<V2Resource>>;
 
 type ListArguments<R extends string> = [R] extends [never]
   ? KnownListArguments
   : R extends string
     ? ListCall<R> | ChildListCall<
         R,
-        R extends Path<"threads"> ? Types.ListThreadsParams : Types.QueryParams
+        R extends Path<"threads"> ? Types.ListThreadsParams : Types.QueryParams,
+        R extends Path<"address"> ? Path<V2Resource> : string
       >
     : never;
 
@@ -1380,6 +1383,20 @@ class HelpScoutClient {
     return await this.#fetchAllPages<T>(url, resource, mergedParams, options);
   }
 
+  async get(
+    resource: "customers",
+    resourceId: string | number,
+    embed: undefined,
+    subResource: "address",
+    subResourceId?: undefined
+  ): Promise<HelpScoutClient.CustomerAddress>;
+  async get<T = any>(
+    resource: string,
+    resourceId: string | number,
+    embed?: string[] | string,
+    subResource?: string,
+    subResourceId?: string | number
+  ): Promise<T>;
   async get<T = any>(
     resource: string,
     resourceId: string | number,
@@ -1735,6 +1752,7 @@ namespace HelpScoutClient {
   export type Conversation = Types.Conversation;
   export type ConversationWithThreads = Types.ConversationWithThreads;
   export type Customer = Types.Customer;
+  export type CustomerAddress = Types.CustomerAddress;
   export type User = Types.User;
   export type Mailbox = Types.Mailbox;
   export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
@@ -1801,6 +1819,7 @@ export type {
   Conversation,
   ConversationWithThreads,
   Customer,
+  CustomerAddress,
   User,
   Mailbox,
   HelpScoutValidationErrorCode,

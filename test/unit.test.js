@@ -542,6 +542,25 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       );
     });
 
+    it("returns the single v2 customer address from get() unchanged", async function () {
+      const address = {
+        city: "Example",
+        lines: ["1 Example Street"],
+        _links: { self: { href: "/v2/customers/42/address" } },
+      };
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, address)
+      );
+
+      const result = await client.get("customers", "42", undefined, "address");
+      assert.deepStrictEqual(result, address);
+      assert.strictEqual(apiRequests[0].method, "GET");
+      assert.strictEqual(
+        apiRequests[0].url,
+        "https://api.helpscout.net/v2/customers/42/address"
+      );
+    });
+
     it("keeps non-v3 resources and sub-resources on /v2/", async function () {
       const { client, apiRequests } = setupMockClient(async (req, config) => {
         if (req.url.includes("/mailboxes/5/folders")) {
