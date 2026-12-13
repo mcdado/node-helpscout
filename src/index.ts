@@ -111,10 +111,19 @@ type V2Resource =
   | "users"
   | "webhooks"
   | "workflows";
+type CustomerSubResource =
+  | "address"
+  | "chats"
+  | "emails"
+  | "phones"
+  | "social-profiles"
+  | "websites";
+// A string customer ID needs a known sub-resource, which keeps customers/search typed.
 type V2ListPath =
   | V2Resource
   | `${V2Resource}/${string}`
-  | `customers/${number}/${string}`;
+  | `customers/${number}/${string}`
+  | `customers/${string}/${CustomerSubResource}`;
 type V3ListResource =
   | Types.SearchResource
   | `${Types.SearchResource}/search`
@@ -147,6 +156,10 @@ type SearchArguments =
       query: string,
       queryParams?: Types.SearchCustomersParams,
     ];
+
+// Omit from each member of a union so that the pairing of inboxId and
+// customFieldsByIds survives.
+type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 function normalizeBaseUrl(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
@@ -1627,7 +1640,7 @@ class HelpScoutClient {
 
   async getConversationByNumber<T = HelpScoutClient.Conversation>(
     number: number | string,
-    queryParams?: HelpScoutClient.ListConversationsParams & { number?: never }
+    queryParams?: OmitEach<HelpScoutClient.ListConversationsParams, "number">
   ): Promise<T | null> {
     const trimmed = typeof number === "string" ? number.trim() : number;
     const targetNumber = Number(trimmed);

@@ -44,6 +44,23 @@ const byNumber: Promise<Conversation | null> = client.getConversationByNumber(12
 const found: Promise<Conversation> = client.getConversationByNumber(12);
 const custom: Promise<{ extra: string } | null> =
   client.getConversationByNumber<{ extra: string }>(12);
+
+// IDs read from configuration or a URL are plain strings.
+declare const id: string;
+declare const ids: number[];
+client.list("conversations", { inboxId: id, contactId: ids.join(","), assignedId: id, number: id });
+client.list<Conversation>("conversations", { inboxId: id, customFieldsByIds: field });
+client.listAll("conversations", { inboxId: ids, contactId: [id, 2] });
+// @ts-expect-error A status variable must use the documented values.
+client.list("conversations", { status: id });
+declare const statuses: HelpScoutClient.ConversationStatus[];
+client.list("conversations", { status: statuses });
+
+// A filter variable typed with the public type can be reused for a lookup.
+const shared: ListConversationsParams = { inboxId: 7, embed: "threads" };
+client.getConversationByNumber(12, shared);
+client.getConversationByNumber(id, { ...shared, sortOrder: "asc" });
+
 const customerFilters: ListCustomersParams = {
   firstName: "Alex",
   lastName: "Example",
@@ -69,16 +86,12 @@ client.listAll("conversations", { inboxID: 1 });
 client.list("conversations", { embed: ["threads"] });
 // @ts-expect-error Only documented list statuses can be used.
 client.list("conversations", { status: "inbox_predefined" });
-// @ts-expect-error The assignee is a single ID.
-client.list("conversations", { assignedId: "1,2" });
 // @ts-expect-error A custom field filter requires a numeric field ID.
 client.listPage("conversations", { inboxId: 7, customFieldsByIds: "color:blue" });
 // @ts-expect-error Custom field IDs are inbox-scoped.
 client.listAll<Conversation>("conversations", { customFieldsByIds: field });
 // @ts-expect-error The custom field must belong to one inbox.
 client.list("conversations", { inboxId: [7, 8], customFieldsByIds: fields });
-// @ts-expect-error A CSV list of inbox IDs is also invalid for this filter.
-client.getConversationByNumber(12, { inboxId: "7,8", customFieldsByIds: field });
 // @ts-expect-error The conversation number is positional.
 client.getConversationByNumber(12, { number: 42 });
 // @ts-expect-error List Customers has a fixed order.
@@ -152,3 +165,22 @@ client.listAll("extension", { custom: true });
 client.list<{ id: number }, "extension">("extension", { custom: true });
 client.listPage(path, { custom: true });
 client.listAll<{ id: number }, string>(path, { custom: true });
+
+// Customer sub-resources take a numeric or a string ID with an item type.
+declare const customerId: number;
+client.list<{ id: number }>(`customers/${customerId}/emails`);
+client.list<{ id: number }>(`customers/${id}/emails`, { page: 2 });
+client.listAll<{ id: number }>(`/customers/${id}/social-profiles/`);
+client.listPage<{ id: number }>(`mailboxes/${id}/folders`);
+// @ts-expect-error A string ID does not open the customer search path.
+client.list<Customer>("customers/search/", { cursor: "next" });
+// @ts-expect-error A dynamic path with only an item type needs the second type argument.
+client.list<{ id: number }>(path);
+
+// A generic wrapper passes both type arguments: a resource that is still a
+// type parameter cannot select a parameter type.
+const listRows = <R extends string>(name: R, params?: HelpScoutClient.QueryParams) =>
+  client.list<{ id: number }, string>(name, params);
+const rows: Promise<{ id: number }[]> = listRows("extension", { custom: true });
+const listOpen = (params: ListConversationsParams) =>
+  client.listAll<Conversation>("conversations", params, undefined, undefined, { maxPages: 1 });

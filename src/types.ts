@@ -90,19 +90,20 @@ interface ConversationQueryOptions {
   sortOrder?: SortOrder;
 }
 
-type NumericParam = number | `${number}`;
+// IDs often arrive as strings from configuration or a URL, so their content is not checked.
+type IdParam = number | string;
+type IdFilter = IdParam | IdParam[];
 // Arrays check each element. For joined strings, check the first and last values.
 type Csv<T extends string> = `${T},${T}` | `${T},${string},${T}`;
-type IdFilter = NumericParam | NumericParam[] | Csv<`${number}`>;
 export type CustomFieldFilter = `${number}:${string}`;
 
 interface ConversationFilters extends ConversationQueryOptions {
   contactId?: IdFilter;
-  assignedId?: NumericParam;
+  assignedId?: IdParam;
   status?: ConversationStatus | ConversationStatus[] | Csv<ConversationStatus>;
   tag?: string | string[];
   email?: string;
-  number?: NumericParam;
+  number?: IdParam;
   viewId?: string;
   /** Filter conversations created after this ISO-8601 timestamp. */
   createdSince?: string;
@@ -152,7 +153,7 @@ type OnlyParams<P> = P & { [K in Exclude<QueryKey, keyof P>]?: never };
 type InboxFilter =
   | { inboxId?: IdFilter; customFieldsByIds?: never }
   | {
-      inboxId: NumericParam | [NumericParam];
+      inboxId: IdParam | [IdParam];
       customFieldsByIds: CustomFieldFilter | CustomFieldFilter[];
     };
 

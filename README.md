@@ -360,16 +360,23 @@ const items = await client.list(
 **parentResourceId:** Optional parent resource ID.
 
 For known v3 paths, TypeScript checks object filters even with an explicit item type such as
-`list<Conversation>()`. Use a single numeric inbox ID with `customFieldsByIds`, for example
-`{ inboxId: 7, customFieldsByIds: ["12:blue", "34:9"] }`. Use `satisfies HelpScoutClient.ListConversationsParams`
-on a separately constructed filter object to preserve literal types. TypeScript cannot check the contents of
-raw query strings or `URLSearchParams`. The runtime checks for removed parameters and query length still apply.
-Prefer arrays for multiple statuses or IDs so TypeScript checks every entry. For longer comma-separated
-strings it checks only the first and last values.
+`list<Conversation>()`. The ID filters (`inboxId`, `contactId`, `assignedId` and `number`) accept numbers or
+strings, so a value read from configuration or a URL needs no conversion. TypeScript does not check the
+contents of an ID string. Use a single inbox ID with `customFieldsByIds`, for example
+`{ inboxId: 7, customFieldsByIds: ["12:blue", "34:9"] }`.
+
+`status` accepts only the documented values. Type a variable as `HelpScoutClient.ConversationStatus` or
+`ConversationStatus[]`, or use `satisfies HelpScoutClient.ListConversationsParams` on a separately constructed
+filter object to preserve literal types. Prefer an array for multiple statuses so TypeScript checks every entry.
+For a longer comma-separated status string it checks only the first and last values. TypeScript cannot check
+the contents of raw query strings or `URLSearchParams`. The runtime checks for removed parameters and query
+length still apply.
 
 Custom paths can infer the resource name. When specifying an item type for a path outside the built-in
 list signatures, supply both type arguments, for example `client.list<MyRow, "custom">("custom", { flag: true })`.
 For a dynamic path typed as `string`, `client.list<MyRow, string>(path, params)` accepts generic parameters.
+A generic wrapper needs the same form, because a resource that is still a type parameter cannot select
+a parameter type: `const listRows = <R extends string>(resource: R) => client.list<MyRow, string>(resource)`.
 
 **Examples:**
 
