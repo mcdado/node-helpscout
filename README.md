@@ -25,6 +25,13 @@ This README covers v3. To try the current release candidate, install the `next` 
 $ npm install node-helpscout@next
 ```
 
+Version `3.0.0-rc6` adds v3 support for `system-users` and stricter TypeScript checks for conversation
+and customer filters. [`create()`](#create), `addNoteToConversation()` and `addReplyToConversation()`
+now declare `Promise<string | undefined>`.
+
+**Upgrading from rc5** — For top-level requests, omit the [parent arguments](#parent-resources)
+or pass `undefined, undefined`. The client now rejects `"", ""` before authentication.
+
 In `3.0.0-rc5`, [`createConversation()`](#createconversation) reads the conversation ID from `Location`
 when a `201 Created` response lacks a usable `Resource-ID`. This requires no extra request.
 
@@ -310,7 +317,7 @@ await client.list("customers", undefined, "organizations", 7); // /v2/organizati
 await client.delete("emails", 7, "customers", 12);             // /v2/customers/12/emails/7
 ```
 
-**Breaking change since 3.0.0-rc5** — Replace the legacy parent pair `"", ""` by omitting both
+**Breaking change in 3.0.0-rc6** — Replace the legacy parent pair `"", ""` by omitting both
 arguments. To pass pagination options to `listAll()`, use `undefined` for both parent arguments.
 
 ```js
