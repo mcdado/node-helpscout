@@ -19,6 +19,17 @@ _It's an open-source act of love to get to the fun part of writing code faster._
 
 ## Installation
 
+This README covers v3. To try the current release candidate, install the `next` tag.
+
+```sh
+$ npm install node-helpscout@next
+```
+
+Version `3.0.0-rc4` adds typed helpers for creating, reading and updating conversations, resolving
+merged IDs, listing threads and uploading attachments.
+
+To install the stable release, use the default tag.
+
 ```sh
 $ npm install node-helpscout
 ```
