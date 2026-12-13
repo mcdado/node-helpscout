@@ -443,18 +443,35 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(apiRequests.length, 0);
     });
 
+    it("rejects a subResourceId without a usable subResource before authentication", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      client.authenticate = async () => assert.fail("Unexpected authentication");
+      for (const name of [undefined, "", "  ", "///", " / / ", null, false, 0, {}, "..", "views?x"]) {
+        await assert.rejects(
+          () => client.get("mailboxes", 12, undefined, name, 7),
+          validationError("UNSUPPORTED_PARAMETER", "subResource", /subResource/)
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
     it("preserves opaque IDs and the optional sub-resource ID", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
         createMockResponse(config, {})
       );
       await client.get("mailboxes", " 007 ", undefined, "views", " v1.2 ");
       await client.get("conversations", " 42 ", undefined, "threads", "");
+      await client.get("customers", 12, undefined, "", "");
+      await client.get("customers", 12, undefined, "/emails/");
       await client.updatePut("emails", " 007 ", {}, "customers", 12);
       await client.updatePatch("custom", "id.with..dots", {});
       await client.delete("emails", " email-1 ", "customers", 12);
       assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
         "/v2/mailboxes/007/views/v1.2",
         "/v3/conversations/42/threads",
+        "/v2/customers/12",
+        "/v2/customers/12/emails",
         "/v2/customers/12/emails/007",
         "/v2/custom/id.with..dots",
         "/v2/customers/12/emails/email-1",
@@ -485,6 +502,66 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         ["DELETE", "/v2/conversations/42/threads/5/schedule"],
         ["PUT", "/v2/customers/12/address"],
       ]);
+    });
+
+    for (const [resource, parent, id, body] of [
+      ["status", "users", 4, { status: "away" }],
+      ["members", "teams", 10, { addedUserIds: [1], deletedUserIds: [2] }],
+      ["snooze", "conversations", 99, {
+        snoozedUntil: "2030-01-01T10:00:00Z", unsnoozeOnCustomerReply: true,
+      }],
+      ["schedule", "conversations/99/threads", 500, {
+        scheduledFor: "2030-01-01T10:00:00Z", unscheduleOnCustomerReply: true,
+      }],
+    ]) {
+      it(`allows PUT on ${resource} without a trailing item ID`, async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, {}, 204)
+        );
+        const path = `${parent}/${id}/${resource}`;
+        await client.updatePut(resource, "", body, parent, id);
+        await client.updatePut(path, "", body);
+        await client.updatePut(resource, undefined, body, parent, id);
+        assert.strictEqual(apiRequests.length, 3);
+        for (const request of apiRequests) {
+          assert.strictEqual(request.method, "PUT");
+          assert.strictEqual(request.url, `https://api.helpscout.net/v2/${path}`);
+          assert.deepStrictEqual(request.data, body);
+        }
+      });
+    }
+
+    it("deletes a snooze without a final slash or item ID", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, {}, 204)
+      );
+      await client.delete("snooze", "", "conversations", 99);
+      await client.delete("/conversations/99/snooze/", "");
+      assert.strictEqual(apiRequests.length, 2);
+      for (const request of apiRequests) {
+        assert.strictEqual(request.method, "DELETE");
+        assert.strictEqual(request.url, "https://api.helpscout.net/v2/conversations/99/snooze");
+      }
+    });
+
+    it("limits the missing ID exceptions to the documented methods and paths", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      for (const call of [
+        () => client.delete("members", "", "teams", 10),
+        () => client.delete("status", "", "users", 4),
+        () => client.updatePatch("snooze", "", {}, "conversations", 99),
+        () => client.updatePut("schedule", "", {}, "conversations", 99),
+        () => client.updatePut("status", "", {}, "extension", 4),
+        () => client.updatePut("teams/../members", "", {}),
+        () => client.delete("snooze", "..", "conversations", 99),
+      ]) {
+        await assert.rejects(
+          call,
+          validationError("INVALID_RESOURCE_ID", "resourceId", /valid resourceId/)
+        );
+      }
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
     });
 
     it("does not generalize the address exception to missing or unsafe IDs", async function () {
@@ -946,6 +1023,76 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
       const res = await client.list("customers");
       assert.deepStrictEqual(res, []);
+    });
+  });
+
+  describe("v2 collection responses", function () {
+    for (const [path, args, key] of [
+      ["users/status", ["users/status"], "userStatuses"],
+      ["teams/10/members", ["members", undefined, "teams", 10], "users"],
+      ["organizations/properties", ["organizations/properties"], "organization-properties"],
+    ]) {
+      it(`reads ${path} from _embedded.${key} with all list methods`, async function () {
+        const items = [{ id: 1 }, { id: 2 }];
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, { _embedded: { [key]: items } })
+        );
+        assert.deepStrictEqual(await client.list(`/${path}/`), items);
+        assert.deepStrictEqual((await client.listPage(...args)).items, items);
+        assert.deepStrictEqual(await client.listAll(...args), items);
+        for (const request of apiRequests) {
+          assert.strictEqual(request.url, `https://api.helpscout.net/v2/${path}`);
+        }
+      });
+    }
+
+    it("keeps the team members key across automatic, manual and serialized pages", async function () {
+      const baseUrl = "https://proxy.example.com/api/v2/";
+      const { client } = setupMockClient(async (req, config) => {
+        const second = req.url.endsWith("?page=2");
+        return createMockResponse(config, {
+          _embedded: { users: [{ id: second ? 2 : 1 }] },
+          _links: second ? {} : { next: { href: `${baseUrl}teams/10/members?page=2` } },
+          page: { number: second ? 2 : 1, totalPages: 2 },
+        });
+      }, { baseUrl });
+      const first = await client.listPage("members", undefined, "teams", 10);
+      assert.deepStrictEqual(first.items, [{ id: 1 }]);
+      for (const page of [first, JSON.parse(JSON.stringify(first))]) {
+        const next = await client.fetchNextPage(page);
+        assert.deepStrictEqual(next.items, [{ id: 2 }]);
+        assert.strictEqual(next.page.number, 2);
+        assert.strictEqual(next.hasMore, false);
+      }
+      assert.deepStrictEqual(await client.listAll("teams/10/members"), [{ id: 1 }, { id: 2 }]);
+    });
+
+    it("reads saved replies from the top-level array as a single page", async function () {
+      const items = [{ id: 1, name: "Example" }];
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, items)
+      );
+      const args = ["saved-replies", { includeChatReplies: true }, "mailboxes", 7];
+      assert.deepStrictEqual(await client.list(...args), items);
+      const page = await client.listPage(...args);
+      assert.deepStrictEqual(page.items, items);
+      assert.deepStrictEqual(page.links, {});
+      assert.strictEqual(page.hasMore, false);
+      assert.strictEqual(await client.fetchNextPage(page), null);
+      assert.deepStrictEqual(await client.listAll("mailboxes/7/saved-replies"), items);
+      assert.strictEqual(apiRequests.length, 3);
+      assert.deepStrictEqual(apiRequests[0].params, { includeChatReplies: true });
+    });
+
+    it("keeps the usual embedded keys for unrelated paths with the same suffix", async function () {
+      const { client } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { _embedded: {
+          members: [{ id: 1 }], properties: [{ id: 2 }], status: [{ id: 3 }], users: [],
+        } })
+      );
+      assert.deepStrictEqual(await client.list("members", null, "extension", 10), [{ id: 1 }]);
+      assert.deepStrictEqual(await client.list("extension/properties"), [{ id: 2 }]);
+      assert.deepStrictEqual(await client.list("extension/status"), [{ id: 3 }]);
     });
   });
 

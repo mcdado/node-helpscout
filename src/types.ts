@@ -192,6 +192,10 @@ export type ListParamsForResource<R extends string> =
         ? ListThreadsParams
         : QueryParams;
 
+// Apply the same rules to a split path as to a direct list request.
+export type ChildListParams<R extends string, Parent extends string> =
+  ListParamsForResource<`${TrimSlashes<Parent>}/${string}/${TrimSlashes<R>}`>;
+
 export interface HalLink {
   href: string;
   /** True when href is a URI template, as on a page-number link. */

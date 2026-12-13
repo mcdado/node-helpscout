@@ -39,6 +39,27 @@ list("customers", "organizations", 12);
 remove("emails", 7, "customers", 12);
 remove("customers", 7);
 const added: Promise<string | undefined> = add("notes", { text: "Note" }, "conversations", id);
+
+// A sub-resource is optional, and can be requested with or without an ID.
+client.get("customers", 12);
+client.get("customers", 12, undefined, "", "");
+client.get("customers", 12, undefined, "emails");
+client.get("customers", 12, undefined, "emails", "");
+client.get("customers", 12, undefined, "emails", maybeId);
+client.get("customers", 12, undefined, maybeParent);
+client.get("customers", 12, undefined, parent, id);
+client.get<{ id: string }>("mailboxes", 2, undefined, "views", "view-id");
+// @ts-expect-error An ID on its own cannot select a sub-resource.
+client.get("customers", 12, undefined, undefined, 7);
+// @ts-expect-error An explicit result type must still require the sub-resource name.
+client.get<Customer>("customers", 12, undefined, undefined, id);
+// @ts-expect-error A literal empty name cannot accompany an ID.
+client.get("mailboxes", 2, undefined, "", "view-id");
+// @ts-expect-error Narrow the sub-resource name before passing an ID.
+client.get("customers", 12, undefined, maybeParent, id);
+// @ts-expect-error A null sub-resource name is invalid.
+client.get("customers", 12, undefined, null, 7);
+
 // @ts-expect-error The tuple keeps the pair complete.
 remove("emails", 7, "customers");
 const forward = (resource: string, resourceId: number, name?: string, parentId?: number) =>

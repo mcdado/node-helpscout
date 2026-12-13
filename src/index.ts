@@ -94,6 +94,11 @@ type ParentArguments<Name extends string, Id extends string | number> =
   | NoParent
   | ParentPair<Name, Id>;
 
+// A sub-resource can be read on its own. Only an item ID requires a name.
+type SubResourceArguments<Name extends string> =
+  | [subResource?: string | undefined, subResourceId?: "" | undefined]
+  | [subResource: Exclude<Name, "">, subResourceId: string | number | undefined];
+
 type QueryInput<P> = P | string | URLSearchParams;
 type ListCall<R extends string, P = Types.ListParamsForResource<R>> =
   [P] extends [never]
@@ -111,11 +116,13 @@ type ChildListCall<
   P,
   Name extends string,
   Id extends string | number = string | number
-> = [
-  resource: R,
-  queryParams: QueryInput<P> | null | undefined,
-  ...parent: ParentPair<Name, Id>,
-];
+> = [P] extends [never]
+  ? never
+  : [
+      resource: R,
+      queryParams: QueryInput<P> | null | undefined,
+      ...parent: ParentPair<Name, Id>,
+    ];
 
 // TypeScript stops inferring R when only T is supplied. In that case keep
 // each routed resource paired with its own parameters, including /search.
@@ -145,12 +152,21 @@ type V3ListResource =
   | `${Types.SearchResource}/search`
   | `conversations/${string}/threads`;
 
+type KnownChildListArguments<R extends string, ThreadParent extends string> =
+  | ChildListCall<R & Path<"threads">, Types.ListThreadsParams, ThreadParent>
+  | ChildListCall<R & Path<CustomerCollection>, Types.QueryParams, Path<"customers">>
+  | ChildListCall<R, Types.QueryParams, Path<V2Resource>>;
+
 type KnownListArguments =
   | { [K in V3ListResource]: ListCall<Path<K>> }[V3ListResource]
   | ListCall<Path<V2ListPath>>
-  | ChildListCall<Path<"threads">, Types.ListThreadsParams, Path<"conversations">>
-  | ChildListCall<Path<CustomerCollection>, Types.QueryParams, Path<"customers">>
-  | ChildListCall<string, Types.QueryParams, Path<V2Resource>>;
+  | KnownChildListArguments<string, Path<"conversations">>;
+
+// With explicit <T, R>, TypeScript cannot infer the parent. Keep the known
+// pairs for ambiguous child names until the caller supplies a parent type.
+type DefaultListParent<R extends string> = R extends Path<"threads" | "address">
+  ? never
+  : string;
 
 type ListArguments<
   R extends string,
@@ -159,12 +175,10 @@ type ListArguments<
 > = [R] extends [never]
   ? KnownListArguments
   : R extends string
-    ? ListCall<R> | ChildListCall<
-        R,
-        R extends Path<"threads"> ? Types.ListThreadsParams : Types.QueryParams,
-        R extends Path<"address"> ? Path<V2Resource> : Name,
-        Id
-      >
+    ? ListCall<R> | ([Name] extends [never]
+        // Existing <T, "threads"> calls can use page filters with any parent.
+        ? KnownChildListArguments<R, string>
+        : ChildListCall<R, Types.ChildListParams<R, Name>, Name, Id>)
     : never;
 
 // Only cursor is common to both endpoints when the resource is a union.
@@ -247,6 +261,25 @@ function altersPath(segment: string): boolean {
   return /[/\\?#]/.test(segment) || /^(?:\.|%2e){1,2}$/i.test(segment);
 }
 
+function requireResourceName(
+  value: unknown,
+  field: "parentResource" | "subResource"
+): string {
+  const name =
+    typeof value === "string" ? value.replace(/^[\s/]+|[\s/]+$/g, "") : "";
+  // Inner slashes may nest the resource, but no part may act as path syntax.
+  if (name === "" || name.split("/").some(altersPath)) {
+    throw new HelpScoutValidationError({
+      code: "UNSUPPORTED_PARAMETER",
+      field,
+      message: field === "parentResource"
+        ? "Provide a valid parentResource with parentResourceId or omit both"
+        : "Provide a valid subResource when specifying a subResourceId",
+    });
+  }
+  return name;
+}
+
 /**
  * Keep opaque string IDs while rejecting invalid runtime values and any that
  * would send the request to another path. Returns the trimmed segment.
@@ -269,14 +302,22 @@ const WRITES_WITHOUT_ITEM_ID = [
   { methods: ["PUT", "DELETE"], path: /^customers\/[^/]+\/address$/ },
   { methods: ["PATCH"], path: /^customers\/[^/]+\/properties$/ },
   { methods: ["PUT"], path: /^conversations\/[^/]+\/(tags|fields)$/ },
+  { methods: ["PUT", "DELETE"], path: /^conversations\/[^/]+\/snooze$/ },
   { methods: ["PUT"], path: /^mailboxes\/[^/]+\/routing$/ },
+  { methods: ["PUT"], path: /^users\/[^/]+\/status$/ },
+  { methods: ["PUT"], path: /^teams\/[^/]+\/members$/ },
   {
-    methods: ["PATCH", "DELETE"],
+    methods: ["PUT", "PATCH", "DELETE"],
     path: /^conversations\/[^/]+\/threads\/[^/]+\/schedule$/,
   },
 ];
 
-function getLastSegment(path: string): string {
+/** HAL collection names are usually the final path segment. */
+function listEmbeddedKey(path: string): string {
+  if (path === "users/status") return "userStatuses";
+  if (path === "organizations/properties") return "organization-properties";
+  if (/^teams\/[^/]+\/members$/.test(path)) return "users";
+
   const parts = path.split("/");
   return parts[parts.length - 1] || path;
 }
@@ -453,9 +494,16 @@ function inferEmbeddedKeyFromUrl(url: string, baseUrl: string): string {
     ) {
       return "customers";
     }
-    return getLastSegment(pathname);
+    // Serialized pages no longer carry the private collection key. Strip the
+    // configured v2 base path before matching the endpoint, including on proxies.
+    const basePath = new URL(baseUrl).pathname;
+    return listEmbeddedKey(
+      parsed.pathname.startsWith(basePath)
+        ? normalizeSegment(parsed.pathname.slice(basePath.length))
+        : pathname
+    );
   } catch {
-    return getLastSegment(normalizeSegment(url.split("?")[0]));
+    return listEmbeddedKey(normalizeSegment(url.split("?")[0]));
   }
 }
 
@@ -905,18 +953,7 @@ class HelpScoutClient {
     ) {
       return { name: "", segment: "" };
     }
-    const name =
-      typeof parentResource === "string"
-        ? parentResource.replace(/^[\s/]+|[\s/]+$/g, "")
-        : "";
-    // Inner slashes may nest the parent, but no part may act as path syntax.
-    if (name === "" || name.split("/").some(altersPath)) {
-      throw new HelpScoutValidationError({
-        code: "UNSUPPORTED_PARAMETER",
-        field: "parentResource",
-        message: "Provide a valid parentResource with parentResourceId or omit both",
-      });
-    }
+    const name = requireResourceName(parentResource, "parentResource");
     const id = requireId(parentResourceId, "parentResourceId");
     return { name, segment: `${name}/${id}/` };
   }
@@ -1053,11 +1090,6 @@ class HelpScoutClient {
           embeddedKey: "threads",
         };
       }
-
-      return {
-        url: this.options.baseUrl + normalizedResource,
-        embeddedKey: getLastSegment(normalizedResource),
-      };
     }
 
     if (parent.name === "conversations" && normalizedResource === "threads") {
@@ -1067,10 +1099,8 @@ class HelpScoutClient {
       };
     }
 
-    return {
-      url: this.options.baseUrl + parent.segment + normalizedResource,
-      embeddedKey: getLastSegment(normalizedResource),
-    };
+    const path = parent.segment + normalizedResource;
+    return { url: this.options.baseUrl + path, embeddedKey: listEmbeddedKey(path) };
   }
 
   #resolveGetEndpoint(
@@ -1081,11 +1111,13 @@ class HelpScoutClient {
   ): ResolvedGetEndpoint {
     const normalizedResource = normalizeSegment(resource);
     const id = requireId(resourceId, "resourceId");
-    const normalizedSubResource =
-      subResource !== undefined ? normalizeSegment(subResource) : "";
-    const hasSubResource = normalizedSubResource !== "";
     const hasSubResourceId =
       subResourceId !== undefined && subResourceId !== "";
+    const normalizedSubResource =
+      !hasSubResourceId && (subResource === undefined || subResource === "")
+        ? ""
+        : requireResourceName(subResource, "subResource");
+    const hasSubResource = normalizedSubResource !== "";
 
     const isV3GetConversation =
       normalizedResource === "conversations" && !hasSubResource;
@@ -1120,7 +1152,8 @@ class HelpScoutClient {
   ): Promise<HelpScoutClient.PaginatedResponse<T>> {
     const response = await this.sendApiRequest("GET", url, undefined, params);
     const data = response.data ?? {};
-    const rawItems = data._embedded?.[embeddedKey];
+    // List Saved Replies returns a plain array without a HAL envelope.
+    const rawItems = Array.isArray(data) ? data : data._embedded?.[embeddedKey];
     const items: T[] = Array.isArray(rawItems) ? rawItems : [];
     const links: HelpScoutClient.HalLinks = data._links ?? {};
     const nextHref = links.next?.href;
@@ -1343,7 +1376,7 @@ class HelpScoutClient {
   async listPage<
     T = any,
     R extends string = never,
-    Name extends string = string,
+    Name extends string = DefaultListParent<R>,
     Id extends string | number = string | number
   >(
     ...args: ListArguments<R, Name, Id>
@@ -1367,7 +1400,7 @@ class HelpScoutClient {
   async list<
     T = any,
     R extends string = never,
-    Name extends string = string,
+    Name extends string = DefaultListParent<R>,
     Id extends string | number = string | number
   >(...args: ListArguments<R, Name, Id>): Promise<T[]> {
     const page = await this.listPage<T, R, Name, Id>(...args);
@@ -1379,7 +1412,7 @@ class HelpScoutClient {
   async listAll<
     T = any,
     R extends string = never,
-    Name extends string = string,
+    Name extends string = DefaultListParent<R>,
     Id extends string | number = string | number
   >(
     ...args:
@@ -1476,14 +1509,13 @@ class HelpScoutClient {
     resourceId: string | number,
     embed: undefined,
     subResource: "address",
-    subResourceId?: undefined
+    subResourceId?: "" | undefined
   ): Promise<HelpScoutClient.CustomerAddress>;
-  async get<T = any>(
+  async get<T = any, Name extends string = string>(
     resource: string,
     resourceId: string | number,
     embed?: string[] | string,
-    subResource?: string,
-    subResourceId?: string | number
+    ...sub: SubResourceArguments<Name>
   ): Promise<T>;
   async get<T = any>(
     resource: string,

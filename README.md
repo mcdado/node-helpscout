@@ -131,7 +131,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `QUERY_TOO_LONG` | `query` | A v3 search query exceeds `limit` (500). `actual` is the submitted string length. |
 | `EMPTY_QUERY` | `query` | A search helper received a blank, missing, or non-string query. |
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
-| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl` or `parentResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a list or write call received an invalid parent name or an ID without a parent name. The message lists removed parameters in SDK validation order. |
+| `UNSUPPORTED_PARAMETER` | First removed parameter, `baseUrl`, `parentResource` or `subResource` | A v3 list call used removed v2 parameters, `sendApiRequest()` received the removed `requestOptions.baseUrl`, or a parent or sub-resource name was invalid or missing for a supplied ID. The message lists removed parameters in SDK validation order. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
 | `INVALID_CONVERSATION_THREADS` | `threads` | `createConversation()` requires a non-empty array of threads. |
 | `INVALID_RESOURCE_ID` | `resourceId`, `subResourceId`, `parentResourceId`, `conversationId`, `threadId` or `attachmentId` | A required ID is missing or fails the [resource ID checks](#resource-ids). `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
@@ -327,7 +327,7 @@ const remove = (resource: string, id: number, ...parent: [] | [name: string, id:
 The generic methods accept finite numbers and non-blank strings as IDs. Each ID must fit
 in a single URL path segment. A value like `..` could otherwise direct a request to the
 parent resource. The SDK trims surrounding whitespace and rejects `/`, `\`, `?`, `#` and
-dot segments (`.`, `..` and their `%2e` variants) before authentication. Parent names follow
+dot segments (`.`, `..` and their `%2e` variants) before authentication. Parent and sub-resource names follow
 the same rules, with inner slashes allowed for nested paths.
 
 These checks cover `resourceId`, `parentResourceId`, a supplied `subResourceId` in `get()` and
@@ -341,8 +341,11 @@ Use `""` for `resourceId` on the following routes, which have no final item ID.
 | [PUT](https://developer.helpscout.com/mailbox-api/endpoints/customers/address/update/), [DELETE](https://developer.helpscout.com/mailbox-api/endpoints/customers/address/delete/) | `customers/{id}/address` |
 | [PATCH](https://developer.helpscout.com/mailbox-api/endpoints/properties/update/) | `customers/{id}/properties` |
 | PUT | `conversations/{id}/` followed by [tags](https://developer.helpscout.com/mailbox-api/endpoints/conversations/tags/update/) or [fields](https://developer.helpscout.com/mailbox-api/endpoints/conversations/custom_fields/update/) |
+| [PUT](https://developer.helpscout.com/mailbox-api/endpoints/conversations/snooze/update/), [DELETE](https://developer.helpscout.com/mailbox-api/endpoints/conversations/snooze/delete/) | `conversations/{id}/snooze` |
 | [PUT](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/routing/routing-configuration-update/) | `mailboxes/{id}/routing` |
-| [PATCH](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/publish/), [DELETE](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/delete/) | `conversations/{id}/threads/{threadId}/schedule` |
+| [PUT](https://developer.helpscout.com/mailbox-api/endpoints/users/status/set/) | `users/{id}/status` |
+| [PUT](https://developer.helpscout.com/mailbox-api/endpoints/teams/update-team-members/) | `teams/{id}/members` |
+| [PUT](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/update/), [PATCH](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/publish/), [DELETE](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/schedule/delete/) | `conversations/{id}/threads/{threadId}/schedule` |
 
 ```js
 await client.updatePut("address", "", { city: "Rome" }, "customers", 12);
@@ -435,6 +438,9 @@ length still apply.
 
 Custom paths can infer the resource name. When specifying an item type for a path outside the built-in
 list signatures, supply both type arguments, for example `client.list<MyRow, "custom">("custom", { flag: true })`.
+For nested paths, the parent determines whether `threads` uses conversation pagination or `address`
+is a single customer address. For a custom parent, let TypeScript infer both names or specify the
+parent type too, as in `client.list<MyRow, "threads", "extension">("threads", { cursor }, "extension", 7)`.
 For a dynamic path typed as `string`, `client.list<MyRow, string>(path, params)` accepts generic parameters.
 A generic wrapper needs the same form, because a resource that is still a type parameter cannot select
 a parameter type: `const listRows = <R extends string>(resource: R) => client.list<MyRow, string>(resource)`.
@@ -470,6 +476,12 @@ const threads = await client.list(
 ### `listPage()` and `fetchNextPage()` — Single page with uniform manual stepping
 
 `listPage()` and `searchPage()` return `{ items, nextCursor, nextUrl, hasMore, links, page? }`. Use `fetchNextPage(prevPage)` to step through subsequent pages uniformly across both cursor-based endpoints (`conversations`, `customers`, `search`) and page-based endpoints (`threads`, `users`, `mailboxes`). It returns `null` when there are no more pages.
+
+All three list methods read the HAL collections for [user statuses](https://developer.helpscout.com/mailbox-api/endpoints/users/status/list/),
+[team members](https://developer.helpscout.com/mailbox-api/endpoints/teams/list-team-members/) and
+[organization property definitions](https://developer.helpscout.com/mailbox-api/endpoints/organizations/properties/list/).
+[Saved replies](https://developer.helpscout.com/mailbox-api/endpoints/inboxes/saved_Replies/saved-replies-list/)
+arrive as a plain array. The SDK treats it as one page with `hasMore: false`.
 
 On [page-based endpoints](https://developer.helpscout.com/mailbox-api/overview/pagination/),
 `links.page?.templated` can mark a URI template such as `.../threads{?page}`. Pagination follows
@@ -573,6 +585,8 @@ const resource = await client.get(
 **subResource:** Optional sub-resource name (e.g., `"threads"`, `"folders"`, `"views"`). When `subResourceId` is omitted and `_embedded[subResource]` is present, the embedded array is returned directly.
 
 **subResourceId:** Optional ID of a specific sub-resource item (e.g., a custom view ID under a mailbox).
+Providing an ID without a valid `subResource` raises `UNSUPPORTED_PARAMETER` before authentication.
+Omit the ID or pass `""` to read the entire sub-resource.
 
 Use `get("customers", customerId, undefined, "address")` for the
 [customer address](https://developer.helpscout.com/mailbox-api/endpoints/customers/address/get/).

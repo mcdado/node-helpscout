@@ -149,6 +149,13 @@ client.list<Customer>("customers/search", { query, sortField: "number" });
 
 client.list("threads", { page: 2 }, "conversations", 42);
 client.listPage<ConversationThread>("conversations/42/threads", { page: 1 });
+client.list<ConversationThread, "threads">("threads", { page: 2 }, "conversations", 42);
+// @ts-expect-error Supplying the child type alone must not enable cursor pagination.
+client.list<ConversationThread, "threads">("threads", { cursor: "next" }, "conversations", 42);
+// @ts-expect-error Inferred parent and child names still select page-based threads.
+client.list("threads", { cursor: "next" }, "conversations", 42);
+// @ts-expect-error Normalized names must have the same behavior as direct paths.
+client.listPage("//threads/", { cursor: "next" }, "/conversations/", 42);
 // @ts-expect-error Thread pagination uses page numbers.
 client.listAll<ConversationThread>("threads", { cursor: "next" }, "conversations", 42);
 // @ts-expect-error The direct thread path is also page-based.
@@ -158,7 +165,18 @@ client.list("conversations/42/threads", { cursor: "next" });
 client.list<User>("users", { mailbox: 42, page: 2 });
 client.listAll<Customer>("customers", { page: 1 }, "organizations", 7);
 client.list("conversations", { page: 2 }, "organizations", 7);
-client.listPage<{ id: number }>("saved-replies", { page: 1 }, "mailboxes", 7);
+client.listPage<{ id: number }>("saved-replies", { includeChatReplies: true }, "mailboxes", 7);
+// Only the specific parent/child combinations above use the built-in rules.
+client.list("threads", { cursor: "next" }, "extension", 1);
+client.listPage("address", undefined, "extension", 1);
+client.listAll("threads", { custom: true }, "extension", id, { maxPages: 2 });
+client.list("address", { cursor: "next" }, "extension", 1);
+client.list("extension/1/threads", { cursor: "next" });
+client.list("extension/1/address");
+client.list<{ id: number }, "threads">("threads", { page: 2 }, "extension", 1);
+client.list<{ id: number }, "threads", "extension">("threads", { cursor: "next" }, "extension", 1);
+client.listPage<{ id: number }, "address", "extension">("address", undefined, "extension", 1);
+client.listAll<{ id: number }, "items">("items", { custom: true }, "extension", 1);
 client.list("customers", null);
 client.listPage("customers", new URLSearchParams({ firstName: "Alex" }));
 client.list("conversations", "?inboxId=1");
@@ -182,6 +200,8 @@ client.listAll<{ id: number }>(
 const address: Promise<CustomerAddress> = client.get("customers", id, undefined, "address");
 const byId: Promise<HelpScoutClient.CustomerAddress> =
   client.get("customers", customerId, undefined, "address");
+// @ts-expect-error The empty item ID still selects the single address.
+const withPlaceholder: Promise<CustomerAddress[]> = client.get("customers", id, undefined, "address", "");
 // @ts-expect-error The address response is an object, not a collection.
 const addresses: Promise<CustomerAddress[]> = client.get("customers", id, undefined, "address");
 // @ts-expect-error A string ID does not make the address a list.
@@ -192,8 +212,14 @@ client.listPage<CustomerAddress>(`customers/${customerId}/address`);
 client.listAll("/customers/42/address/");
 // @ts-expect-error Using the parent arguments still targets a single address.
 client.list("address", undefined, "customers", id);
+// @ts-expect-error Slashes do not turn a single customer address into a list.
+client.listPage("/address/", undefined, "//customers/", id);
+// @ts-expect-error Even a raw query cannot turn a single address into a list.
+client.listAll("address", "x=1", "customers", 7, { maxPages: 2 });
 // @ts-expect-error An explicit item type cannot turn an address into a collection.
 client.listAll<CustomerAddress>("address", undefined, "customers", customerId);
+// @ts-expect-error Specifying the child name must preserve the customer address restriction.
+client.listPage<CustomerAddress, "address">("address", undefined, "customers", id);
 
 // @ts-expect-error A string ID does not open the customer search path.
 client.list<Customer>("customers/search/", { cursor: "next" });
