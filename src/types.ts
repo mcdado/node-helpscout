@@ -205,6 +205,11 @@ export interface PaginationOptions {
   delayMs?: number;
 }
 
+export interface GetConversationOptions {
+  /** Include threads in the conversation response. */
+  embed?: "threads";
+}
+
 export interface ThreadAttachment {
   fileName: string;
   mimeType: string;
@@ -491,6 +496,11 @@ export interface Conversation {
   };
   _embedded?: { threads?: ConversationThread[] };
   _links?: HalLinks;
+}
+
+/** A conversation retrieved with embed=threads. */
+export interface ConversationWithThreads extends Conversation {
+  _embedded: { threads: ConversationThread[] };
 }
 
 /** A Help Scout user returned by /v2/users. */

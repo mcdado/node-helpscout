@@ -119,7 +119,7 @@ The SDK omits input values from these errors even with `includeErrorDetails: tru
 | `UNSUPPORTED_SEARCH_RESOURCE` | `resource` | A search helper received a resource other than `conversations` or `customers`. |
 | `UNSUPPORTED_PARAMETER` | First removed parameter | A v3 list call used one or more removed v2 parameters. The message lists all of them in SDK validation order. `sendApiRequest()` also uses it, with `field: "baseUrl"`, when it receives the removed `requestOptions.baseUrl`. |
 | `INVALID_CONVERSATION_NUMBER` | `number` | `getConversationByNumber()` requires a positive integer. |
-| `INVALID_RESOURCE_ID` | `conversationId`, `threadId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
+| `INVALID_RESOURCE_ID` | `conversationId`, `threadId` or `attachmentId` | `getAttachmentData()` received a missing or blank ID. `getConversation()`, `resolveConversationId()`, `getConversationThreads()`, `updateConversation()` and `uploadThreadAttachment()` require positive integer IDs as numbers or decimal strings. |
 | `MISSING_CREDENTIALS` | `clientId` or `clientSecret` | A required OAuth credential is missing. |
 | `FOREIGN_ORIGIN` | `url` | A request URL or pagination link is invalid or resolves outside the configured origins. The client omits the URL from the error and sends no request to that target. |
 
@@ -459,7 +459,7 @@ const resource = await client.get(
 **Examples:**
 
 ```js
-// Get Conversation with embedded threads (v3)
+// Get Conversation with embedded threads (v3). See getConversation() for typed results.
 const conversation = await client.get("conversations", 123456789, ["threads"]);
 
 // Get one page of threads. Use getConversationThreads(id) for all pages.
@@ -643,6 +643,28 @@ function makeThread(
 All these types are available as named type imports and through the client namespace, for example
 `HelpScoutClient.CreateConversationPayload`.
 
+## getConversation();
+
+Fetch a [conversation by ID](https://developer.helpscout.com/mailbox-api/endpoints/conversations/get-v3/)
+with `GET /v3/conversations/{id}`. The client follows merge redirects and returns the current conversation.
+
+```ts
+const conversation = await client.getConversation(storedId, { embed: "threads" });
+console.log(conversation.id, conversation.number);
+for (const thread of conversation._embedded.threads) {
+  console.log(thread.id, thread.type);
+}
+```
+
+Calling `getConversation(storedId)` returns a `Conversation`. Passing `{ embed: "threads" }` returns a
+`ConversationWithThreads` with a required `_embedded.threads` array. The promise rejects if the response
+lacks a usable conversation ID or the requested array. An empty array is valid.
+
+Both `getConversation()` and `get("conversations", id, "threads")` preserve `embed=threads` when a
+merge redirects one v3 conversation detail URL to another. An explicit `embed` in the redirect URL
+takes precedence. The same applies to `sendApiRequest()` when `embed=threads` is in the URL or passed as
+`{ embed: "threads" }` in the request params. Other query parameters from the original request are dropped.
+
 ## resolveConversationId();
 
 When conversations merge, the old ID can return a 404 on a write or a thread listing. This helper calls
@@ -655,14 +677,9 @@ const currentId = await client.resolveConversationId(storedId);
 await client.addNoteToConversation(currentId, "Delivery date confirmed.");
 ```
 
-If the GET fails or the response lacks a usable ID, the promise rejects. If you already fetched the conversation
-with `get("conversations", storedId)`, use its `id` directly to avoid another request.
-
-The client preserves `embed=threads` on redirects between v3 conversation detail URLs unless the
-redirect specifies its own `embed`. This also applies to `sendApiRequest()` with `{ embed: "threads" }`
-in request params. Other query parameters from the original request are dropped.
-Keep the ID alongside the conversation number because `getConversationByNumber()` can return
-`null` for the old number.
+If the GET fails or the response lacks a usable ID, the promise rejects. If you already fetched the
+conversation with `getConversation(storedId)`, use its `id` directly to avoid another request. Store the
+ID alongside the conversation number because `getConversationByNumber()` can return `null` for the old number.
 
 ## getConversationThreads();
 

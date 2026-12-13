@@ -5,6 +5,8 @@ import type {
   ConversationPerson,
   ConversationThread,
   ConversationThreadAction,
+  ConversationWithThreads,
+  GetConversationOptions,
   Mailbox,
   ThreadActionEntities,
   ThreadAttachment,
@@ -14,6 +16,19 @@ import type {
 } from "node-helpscout";
 
 declare const client: HelpScoutClient;
+
+async function readMergedConversation(id: string) {
+  const plain: Conversation = await client.getConversation(id);
+  // @ts-expect-error Plain reads do not guarantee embedded threads.
+  const missing: ConversationWithThreads = await client.getConversation(id);
+  const options = { embed: "threads" } as const satisfies GetConversationOptions;
+  const params: HelpScoutClient.GetConversationOptions = options;
+  const embedded: ConversationWithThreads = await client.getConversation(plain.id, options);
+  const full: HelpScoutClient.ConversationWithThreads = embedded;
+  const events: ConversationMergeEvent[] = full._embedded.threads.filter(isConversationMergeEvent);
+  // @ts-expect-error Only threads can be embedded on a conversation.
+  client.getConversation(id, { embed: "users" });
+}
 
 async function readConversation(oldId: string) {
   const id: number = await client.resolveConversationId(oldId);

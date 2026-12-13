@@ -1175,6 +1175,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         Number.MAX_SAFE_INTEGER + 1,
       ]) {
         for (const call of [
+          () => client.getConversation(id, { embed: "threads" }),
           () => client.resolveConversationId(id),
           () => client.getConversationThreads(id),
           () => client.updateConversation(id, patch),
@@ -1196,6 +1197,51 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       }
       assert.strictEqual(authRequests.length, 0);
       assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("keeps embedded threads across v3 merge redirects for typed and generic reads", async function () {
+      const base = "https://read.example.com/proxy/v3/conversations/";
+      const conversation = {
+        id: 333,
+        _embedded: {
+          threads: [
+            {
+              id: 7,
+              type: "lineitem",
+              action: {
+                type: "manual-workflow",
+                associatedEntities: { workflow: 8, user: 9, inbox: 10, extra: 11 },
+              },
+            },
+          ],
+        },
+      };
+      const { client, apiRequests } = setupMockClient(
+        async (req, config) => {
+          const path = new URL(req.url).pathname;
+          if (path.endsWith("/333")) return createMockResponse(config, conversation);
+          const location = path.endsWith("/111")
+            ? "222?other=a%20b"
+            : "/proxy/v3/conversations/333";
+          throw createAxiosHttpError(config, 301, {}, { location });
+        },
+        { baseUrlV3: "https://read.example.com/proxy/v3" }
+      );
+      const typed = await client.getConversation(" 111 ", { embed: "threads" });
+      assert.deepStrictEqual(typed, conversation);
+      assert.deepStrictEqual(
+        await client.get("conversations", 111, ["threads"]),
+        conversation
+      );
+      const expected = [
+        base + "111?embed=threads",
+        base + "222?other=a%20b&embed=threads",
+        base + "333?embed=threads",
+      ];
+      assert.deepStrictEqual(
+        apiRequests.map((req) => req.fullUrl),
+        [...expected, ...expected]
+      );
     });
 
     it("preserves only the thread embed between conversation detail URLs", async function () {
@@ -1249,6 +1295,22 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         assert.strictEqual(apiRequests[1].fullUrl, expected);
         assert.strictEqual(apiRequests[1].params, undefined);
       }
+    });
+
+    it("requires a valid ID and the requested thread array on typed reads", async function () {
+      let data = { id: 42 };
+      const { client } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, data)
+      );
+      assert.deepStrictEqual(await client.getConversation(42), data);
+      const read = () => client.getConversation(42, { embed: "threads" });
+      await assert.rejects(read, /without the requested threads/);
+      data = { id: 42, _embedded: { threads: {} } };
+      await assert.rejects(read, /without the requested threads/);
+      data = { id: 42, _embedded: { threads: [] } };
+      assert.deepStrictEqual(await read(), data);
+      data = { id: "42" };
+      await assert.rejects(() => client.getConversation(42), /invalid conversation ID/);
     });
 
     it("resolves merged conversations via v3 and writes only to the returned ID", async function () {

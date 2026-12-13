@@ -1399,16 +1399,39 @@ class HelpScoutClient {
     );
   }
 
-  /** Follow merged conversation redirects with a GET before writing to the current ID. */
-  async resolveConversationId(conversationId: string | number): Promise<number> {
+  /** Fetch the current v3 conversation, following merge redirects. */
+  async getConversation(
+    conversationId: string | number,
+    options: { embed: "threads" }
+  ): Promise<HelpScoutClient.ConversationWithThreads>;
+  async getConversation(
+    conversationId: string | number,
+    options?: HelpScoutClient.GetConversationOptions
+  ): Promise<HelpScoutClient.Conversation>;
+  async getConversation(
+    conversationId: string | number,
+    options?: HelpScoutClient.GetConversationOptions
+  ): Promise<HelpScoutClient.Conversation> {
+    const embed = options?.embed;
     const conversation = await this.get<HelpScoutClient.Conversation>(
       "conversations",
-      resourceIdSegment(conversationId, "conversationId")
+      resourceIdSegment(conversationId, "conversationId"),
+      embed
     );
     if (!isNumericId(conversation?.id)) {
       throw new Error("Help Scout returned an invalid conversation ID");
     }
-    return conversation.id;
+    if (embed === "threads" && !Array.isArray(conversation._embedded?.threads)) {
+      throw new Error(
+        "Help Scout returned a conversation without the requested threads"
+      );
+    }
+    return conversation;
+  }
+
+  /** Follow merged conversation redirects with a GET before writing to the current ID. */
+  async resolveConversationId(conversationId: string | number): Promise<number> {
+    return (await this.getConversation(conversationId)).id;
   }
 
   /** Fetch all v3 thread pages in API order, including notes and events. */
@@ -1598,6 +1621,7 @@ namespace HelpScoutClient {
   export type PageMetadata = Types.PageMetadata;
   export type PaginatedResponse<T = any> = Types.PaginatedResponse<T>;
   export type PaginationOptions = Types.PaginationOptions;
+  export type GetConversationOptions = Types.GetConversationOptions;
   export type ThreadAttachment = Types.ThreadAttachment;
   export type AddNoteOptions = Types.AddNoteOptions;
   export type ReplyCustomer = Types.ReplyCustomer;
@@ -1615,6 +1639,7 @@ namespace HelpScoutClient {
   export type ConversationThread = Types.ConversationThread;
   export type ConversationMergeEvent = Types.ConversationMergeEvent;
   export type Conversation = Types.Conversation;
+  export type ConversationWithThreads = Types.ConversationWithThreads;
   export type User = Types.User;
   export type Mailbox = Types.Mailbox;
   export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
@@ -1654,6 +1679,7 @@ export type {
   PageMetadata,
   PaginatedResponse,
   PaginationOptions,
+  GetConversationOptions,
   ThreadAttachment,
   AddNoteOptions,
   ReplyCustomer,
@@ -1671,6 +1697,7 @@ export type {
   ConversationThread,
   ConversationMergeEvent,
   Conversation,
+  ConversationWithThreads,
   User,
   Mailbox,
   HelpScoutValidationErrorCode,
