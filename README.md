@@ -216,14 +216,17 @@ and all `POST` / `PUT` / `PATCH` / `DELETE` mutations — continue using `/v2/`.
 
 ## Testing
 
-Offline unit tests (no Help Scout credentials required):
+The offline suite checks the public TypeScript declarations and runs the unit tests without Help Scout credentials.
+Build first so both checks use the current package entry point.
 
 ```sh
 $ npm run build
 $ npm run test:unit
 ```
 
-Full test suite (includes live Help Scout API integration tests):
+To check the declarations alone after building, run `npm run test:types`.
+
+The integration suite uses the live Help Scout API.
 
 **Step 1:** Create a file called `.env` in the root directory of this project and add `HELPSCOUT_CLIENT_ID` and
 `HELPSCOUT_CLIENT_SECRET` to provide your Client Id and Secret obtained above.
@@ -244,7 +247,7 @@ This library returns **promises** to allow use of async/await. TypeScript **type
 
 ## create();
 
-Create a new Resource.
+Create a new resource. For conversations, [`createConversation()`](#createconversation) also provides a typed request body.
 
 ```js
 await client.create(resource, data, parentResource, parentResourceId);
@@ -282,7 +285,7 @@ await client.create(
 );
 ```
 
-_Note: [No id is passed from Help Scout](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/#response) when creating child objects like notes._
+`create()` returns the value of the `Resource-ID` response header when present, or `undefined` when omitted.
 
 ## list(), listPage(), and listAll();
 
@@ -523,6 +526,103 @@ await client.delete("emails", 123456789, "customers", 987654321);
 
 # Business Helpers
 
+## createConversation();
+
+Creates a [conversation](https://developer.helpscout.com/mailbox-api/endpoints/conversations/create/) with 1 to 100
+threads (`POST /v2/conversations`). The helper passes the body directly to `create("conversations", payload)`.
+Your application supplies the inbox, conversation type, status and thread content.
+
+**Include at least one thread of type `customer`, `reply`, `chat` or `phone`.** A note can come first. Help Scout
+rejects a conversation containing only notes with HTTP 400 on `threads`. `threads` is a plain array, so one built at
+run time with `map()` or `push()` needs no cast. Help Scout checks that it is nonempty, the combination of threads
+and the 100-thread limit.
+
+```ts
+import type { CreateConversationPayload, ConversationCustomer } from "node-helpscout";
+
+const customer: ConversationCustomer = { email: "customer@example.com" };
+const payload: CreateConversationPayload = {
+  subject: "Delivery question",
+  mailboxId: 42,
+  type: "email",
+  status: "active",
+  customer,
+  threads: [
+    { type: "customer", customer, text: "When will my order arrive?" },
+    {
+      type: "note",
+      text: "Check the delivery date.",
+      attachments: [
+        { fileName: "order.txt", mimeType: "text/plain", data: "MTIz" },
+      ],
+    },
+  ],
+};
+
+const conversationId = await client.createConversation(payload);
+if (conversationId === undefined) {
+  console.warn("Conversation created without a Resource-ID header.");
+}
+```
+
+The return type is `Promise<number | undefined>`. The ID comes from the `Resource-ID` header and is converted to a
+number, so it compares equal to the numeric ID returned by `get("conversations", id)`. The generic
+`create()` returns the header as a string. A successful response with a missing, blank or non-numeric header yields
+`undefined`. Check for the created conversation before submitting again to
+avoid duplicates. For the full response, including `data.threadIds`, use
+`client.sendApiRequest("POST", "conversations", payload)` instead.
+
+TypeScript checks the payload shape at compile time. The SDK forwards the payload without converting or validating
+its values at runtime.
+
+- Use a numeric `mailboxId`, a conversation `type` of `email`, `chat` or `phone`, and a `CreateConversationStatus` of
+  `active`, `pending` or `closed`. The broader `ConversationStatus` values apply to list filters.
+- Identify each `ConversationCustomer` by numeric `id` or `email`. Help Scout uses `id` if both are supplied.
+- Provide one or more `CreateConversationThread` entries. Every thread requires `text` and accepts optional
+  `attachments` of type `ThreadAttachment[]` with `fileName`, `mimeType` and base64-encoded `data`.
+- Use thread `createdAt` and conversation `closedAt` for imports only. Setting `imported: true` on a conversation
+  suppresses outgoing email and notifications.
+- Pass [custom fields](https://developer.helpscout.com/mailbox-api/endpoints/conversations/custom_fields/update/)
+  in `fields` as `ConversationCustomField[]`, with numeric `id` and string `value`. For dropdowns, use the option ID as a string.
+
+| `CreateThreadType` | `customer` field | Additional options |
+| --- | --- | --- |
+| [`customer`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/customer/) | Required | `cc`, `bcc` |
+| [`reply`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/reply/) | Required | `cc`, `bcc`, `draft`, `user`, `assignTo`, `status` (`ThreadStatus`) |
+| [`note`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/note/) | Omit | `user`, `status` (`ThreadStatus`) |
+| [`chat`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/chat/) | Required | — |
+| [`phone`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/phone/) | Required | `draft` |
+
+When [listing the created threads](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list/),
+look for `message` to find a `reply`. For a `reply` or `phone` draft, check the thread's `state` because the
+conversation itself can be `published`.
+
+When the thread type is chosen at runtime, narrow it before adding type-specific fields. TypeScript also checks
+these fields on variables and object spreads. For example, even an empty `cc` array is invalid on a note.
+
+```ts
+function makeThread(
+  type: HelpScoutClient.CreateThreadType,
+  text: string,
+  customer: HelpScoutClient.ConversationCustomer,
+  cc: string[]
+): HelpScoutClient.CreateConversationThread {
+  switch (type) {
+    case "customer":
+    case "reply":
+      return { type, text, customer, cc };
+    case "note":
+      return { type, text };
+    case "chat":
+    case "phone":
+      return { type, text, customer };
+  }
+}
+```
+
+All these types are available as named type imports and through the client namespace, for example
+`HelpScoutClient.CreateConversationPayload`.
+
 ## addNoteToConversation();
 
 Adds an internal note to a conversation (`POST /v2/conversations/{id}/notes`). Optionally forwards extra note fields such as `user`, `attachments`, `imported`, `createdAt`, and `status`:
@@ -543,7 +643,10 @@ await client.addNoteToConversation(convoId, "Imported note with attachment", {
 
 ## addReplyToConversation();
 
-Adds a reply thread to a conversation (`POST /v2/conversations/{id}/reply`):
+Adds a reply thread to a conversation (`POST /v2/conversations/{id}/reply`).
+
+**Conversation status** — Adding a reply can reopen a closed conversation. In live tests with phone conversations,
+this also occurred with `imported: true`. Explicitly set `status: "closed"` to keep the conversation closed.
 
 ```js
 await client.addReplyToConversation(convoId, {
