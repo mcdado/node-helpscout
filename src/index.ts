@@ -1555,6 +1555,7 @@ namespace HelpScoutClient {
   export type UpdateConversationPayload = Types.UpdateConversationPayload;
   export type ConversationPerson = Types.ConversationPerson;
   export type ThreadAttachmentMetadata = Types.ThreadAttachmentMetadata;
+  export type ThreadActionEntities = Types.ThreadActionEntities;
   export type ConversationThreadAction = Types.ConversationThreadAction;
   export type ConversationThread = Types.ConversationThread;
   export type ConversationMergeEvent = Types.ConversationMergeEvent;
@@ -1610,6 +1611,7 @@ export type {
   UpdateConversationPayload,
   ConversationPerson,
   ThreadAttachmentMetadata,
+  ThreadActionEntities,
   ConversationThreadAction,
   ConversationThread,
   ConversationMergeEvent,

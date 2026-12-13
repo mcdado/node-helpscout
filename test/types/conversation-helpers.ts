@@ -6,6 +6,7 @@ import type {
   ConversationThread,
   ConversationThreadAction,
   Mailbox,
+  ThreadActionEntities,
   ThreadAttachment,
   ThreadAttachmentMetadata,
   UpdateConversationPayload,
@@ -71,6 +72,19 @@ const other: HelpScoutClient.ConversationThreadAction = {
   type: "another-action",
   associatedEntities: { otherEntity: 12 },
 };
+const entities: ThreadActionEntities = { user: 2, workflow: 8, inbox: 12, extra: "future" };
+const associated: HelpScoutClient.ThreadActionEntities = entities;
+const workflow: number | undefined = associated.workflow;
+const userId: number | undefined = associated.user;
+const inbox: number | undefined = associated.inbox;
+// @ts-expect-error Unknown entity keys require narrowing.
+const extra: number = associated.extra;
+// @ts-expect-error Workflow IDs are numbers.
+entities.workflow = "8";
+// @ts-expect-error Inbox IDs are numbers.
+entities.inbox = "12";
+// @ts-expect-error User IDs are numbers.
+entities.user = { id: 2 };
 const action: ConversationThreadAction = other;
 // @ts-expect-error An original conversation ID must be numeric.
 action.associatedEntities = { originalConversation: "42" };

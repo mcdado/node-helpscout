@@ -363,15 +363,21 @@ export interface ThreadAttachmentMetadata {
   _links?: HalLinks;
 }
 
+/** Entity IDs reported by thread actions. Other keys depend on the action. */
+export interface ThreadActionEntities {
+  workflow?: number;
+  user?: number;
+  inbox?: number;
+  /** ID of the conversation merged into the current one. */
+  originalConversation?: number;
+  [key: string]: unknown;
+}
+
 /** Help Scout also sets the "merged" action on threads moved by a merge. */
 export interface ConversationThreadAction {
   type: string;
   text?: string;
-  associatedEntities?: {
-    /** ID of the conversation merged into the current one. */
-    originalConversation?: number;
-    [key: string]: unknown;
-  };
+  associatedEntities?: ThreadActionEntities;
 }
 
 interface ConversationThreadBase {

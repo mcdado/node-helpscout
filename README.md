@@ -699,8 +699,9 @@ for (const event of threads.filter(isConversationMergeEvent)) {
 ```
 
 In a `ConversationMergeEvent`, `originalConversation` is the old conversation ID. Use `currentId` for writes.
-On other threads the field is optional. `ConversationThreadAction` also accepts other action types and
-entity keys. Check `thread.type` before relying on `status`, which can be absent on `lineitem` events.
+On other threads the field is optional. The `ThreadActionEntities` type also exposes `workflow`, `user`
+and `inbox` as optional numeric IDs. Additional entity keys have type `unknown`.
+Check `thread.type` before relying on `status`, which can be absent on `lineitem` events.
 
 ## updateConversation();
 
