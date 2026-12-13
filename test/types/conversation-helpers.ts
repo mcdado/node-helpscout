@@ -47,6 +47,10 @@ async function readMergedConversation(id: string) {
   const options = { embed: "threads" } as const satisfies GetConversationOptions;
   const params: HelpScoutClient.GetConversationOptions = options;
   const embedded: ConversationWithThreads = await client.getConversation(plain.id, options);
+  const inline = await client.getConversation(plain.id, { embed: "threads" });
+  const inlineThreads: ConversationThread[] = inline._embedded.threads;
+  const first: ConversationMergeEvent | undefined =
+    [null, undefined, ...inlineThreads].find(isConversationMergeEvent);
   const full: HelpScoutClient.ConversationWithThreads = embedded;
   const events: ConversationMergeEvent[] = full._embedded.threads.filter(isConversationMergeEvent);
   const paging: GetConversationThreadsOptions = { resolveMerged: true, maxPages: 2, delayMs: 1 };

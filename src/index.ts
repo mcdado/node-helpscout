@@ -103,10 +103,10 @@ function isNumericId(id: unknown): id is number {
 
 /** Match the event once, even when moved messages also carry the "merged" action. */
 export function isConversationMergeEvent(
-  thread: Types.ConversationThread
+  thread: Types.ConversationThread | null | undefined
 ): thread is Types.ConversationMergeEvent {
   return (
-    thread.type === "lineitem" &&
+    thread?.type === "lineitem" &&
     thread.action?.type === "merged" &&
     isNumericId(thread.action.associatedEntities?.originalConversation)
   );
@@ -1444,7 +1444,8 @@ class HelpScoutClient {
     conversationId: string | number,
     options?: HelpScoutClient.GetConversationOptions
   ): Promise<HelpScoutClient.Conversation> {
-    const embed = options?.embed;
+    const embed =
+      typeof options?.embed === "string" ? options.embed.trim() : options?.embed;
     const conversation = await this.get<HelpScoutClient.Conversation>(
       "conversations",
       resourceIdSegment(conversationId, "conversationId"),

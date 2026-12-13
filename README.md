@@ -190,8 +190,8 @@ Help Scout's Mailbox API selectively exposes performance-optimized **v3** endpoi
 | `GET /v3/customers/search` | `search("customers", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
 | `GET /v3/conversations` | `list("conversations", params)` / `listPage(...)` / `listAll(...)` | Cursor (`cursor`, `_links.next`) |
 | `GET /v3/conversations/search` | `search("conversations", query, params)` / `searchPage(...)` / `searchAll(...)` | Cursor (`cursor`, `_links.next`) |
-| `GET /v3/conversations/{id}` | `get("conversations", id, embed)` | Single resource |
-| `GET /v3/conversations/{id}/threads` | `list("threads", params, "conversations", id)` or `get("conversations", id, undefined, "threads")` | Page (`page`, `_links.next`) |
+| `GET /v3/conversations/{id}` | `getConversation(id, options)`, `resolveConversationId(id)` or `get("conversations", id, embed)` | Single resource |
+| `GET /v3/conversations/{id}/threads` | `getConversationThreads(id, options)`, `list("threads", params, "conversations", id)` or `get("conversations", id, undefined, "threads")` | Page (`page`, `_links.next`) |
 
 All other endpoints — including OAuth2 (`/v2/oauth2/token`), mailboxes, views, folders, `GET /v2/customers/{id}`,
 organization sub-resources (`/v2/organizations/{id}/customers` and `/conversations`), users, tags, webhooks,
@@ -614,7 +614,7 @@ the payload unchanged. The generic `create()` skips this check.
 | [`chat`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/chat/) | Required | — |
 | [`phone`](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/phone/) | Required | `draft` |
 
-When [listing the created threads](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list/),
+When [listing the created threads](https://developer.helpscout.com/mailbox-api/endpoints/conversations/threads/list-v3/),
 look for `message` to find a `reply`. For a `reply` or `phone` draft, check the thread's `state` because the
 conversation itself can be `published`.
 

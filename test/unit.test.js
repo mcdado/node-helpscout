@@ -1313,6 +1313,20 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       await assert.rejects(() => client.getConversation(42), /invalid conversation ID/);
     });
 
+    it("normalizes whitespace in the requested embed before validating the response", async function () {
+      const { client, apiRequests } = setupMockClient(async (_req, config) =>
+        createMockResponse(config, { id: 42 })
+      );
+      await assert.rejects(
+        () => client.getConversation(42, { embed: " threads " }),
+        /without the requested threads/
+      );
+      assert.strictEqual(
+        apiRequests[0].fullUrl,
+        "https://api.helpscout.net/v3/conversations/42?embed=threads"
+      );
+    });
+
     it("resolves merged conversations via v3 and writes only to the returned ID", async function () {
       const { client, apiRequests } = setupMockClient(async (req, config) => {
         if (req.url.endsWith("/111")) {
@@ -1381,6 +1395,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
     });
 
     it("requires a merged action and a usable numeric source ID on a merge event", function () {
+      assert.strictEqual(isConversationMergeEvent(null), false);
+      assert.strictEqual(isConversationMergeEvent(undefined), false);
       const line = { type: "lineitem" };
       const merged = { type: "merged" };
       for (const action of [
