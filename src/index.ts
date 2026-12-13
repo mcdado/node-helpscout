@@ -82,10 +82,7 @@ interface ResolvedGetEndpoint {
   hasSubResourceId: boolean;
 }
 
-// Empty strings are legacy placeholders only when supplied together.
-type NoParent =
-  | [parentResource?: undefined, parentResourceId?: undefined]
-  | [parentResource: "", parentResourceId: ""];
+type NoParent = [parentResource?: undefined, parentResourceId?: undefined];
 type ParentPair<Name extends string, Id extends string | number> = [
   parentResource: Exclude<Name, "">,
   parentResourceId: Exclude<Id, "">,
@@ -946,11 +943,7 @@ class HelpScoutClient {
     name?: string,
     id?: string | number,
   ]): { name: string; segment: string } {
-    // An explicit null pair must never turn a nested request into a top-level one.
-    if (
-      (parentResource === undefined && parentResourceId === undefined) ||
-      (parentResource === "" && parentResourceId === "")
-    ) {
+    if (parentResource === undefined && parentResourceId === undefined) {
       return { name: "", segment: "" };
     }
     const name = requireResourceName(parentResource, "parentResource");

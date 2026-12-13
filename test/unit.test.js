@@ -321,6 +321,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           await assert.rejects(() => client[method](...args, parent, 12), invalidParent);
         }
         await assert.rejects(() => client[method](...args, null, null), invalidParent);
+        await assert.rejects(() => client[method](...args, "", ""), invalidParent);
         await assert.rejects(() => client[method](...args, undefined, "id"), invalidParent);
         await assert.rejects(() => client[method](...args, undefined, ""), invalidParent);
         await assert.rejects(() => client[method](...args, ""), invalidParent);
@@ -336,16 +337,16 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       });
     }
 
-    it("keeps omitted and matching empty parent arguments on top-level routes", async function () {
+    it("keeps omitted and undefined parent arguments on top-level routes", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
         createMockResponse(config, { _embedded: { customers: [] } })
       );
       await client.create("customers", {}, undefined, undefined);
-      await client.delete("customers", 7, "", "");
+      await client.delete("customers", 7);
       await client.list("customers");
-      await client.listPage("customers", undefined, "", "");
+      await client.listPage("customers", undefined, undefined, undefined);
       await client.listAll("customers", undefined, undefined, undefined, { maxPages: 1 });
-      await client.listAll("customers", null, "", "", { maxPages: 1 });
+      await client.listAll("customers", null, undefined, undefined, { maxPages: 1 });
       assert.deepStrictEqual(apiRequests.map((req) => new URL(req.url).pathname), [
         "/v2/customers",
         "/v2/customers/7",
@@ -356,7 +357,17 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       ]);
     });
 
-    it("rejects null mixed with another placeholder", async function () {
+    it("rejects empty parents even when listAll would skip the request", async function () {
+      const { client, authRequests, apiRequests } = setupMockClient();
+      await assert.rejects(
+        () => client.listAll("customers", null, "", "", { maxPages: 0 }),
+        validationError("UNSUPPORTED_PARAMETER", "parentResource", /parentResource/)
+      );
+      assert.strictEqual(authRequests.length, 0);
+      assert.strictEqual(apiRequests.length, 0);
+    });
+
+    it("rejects null mixed with undefined or an empty string", async function () {
       const { client, apiRequests } = setupMockClient();
       const invalidParent = validationError(
         "UNSUPPORTED_PARAMETER", "parentResource", /parentResource/
@@ -586,7 +597,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
   });
 
   describe("v3 vs v2 Endpoint Routing", function () {
-    it("routes List Customers to /v3/customers (including legacy empty parent args)", async function () {
+    it("routes List Customers without a parent to /v3/customers", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
         createMockResponse(config, {
           _embedded: { customers: [{ id: 1, firstName: "Jane" }] },
@@ -596,9 +607,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
 
       const customers = await client.list(
         "customers",
-        { email: "jane@example.com", firstName: "Jane", cursor: undefined },
-        "",
-        ""
+        { email: "jane@example.com", firstName: "Jane", cursor: undefined }
       );
 
       assert.strictEqual(customers.length, 1);
@@ -718,7 +727,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           /GET \/v3\/customers.*"query".*"mailbox".*"page"/
         )
       );
-      // Also rejects legacy query strings, URLSearchParams, and empty parent args
+      // Check both raw query strings and URLSearchParams on top-level lists.
       await assert.rejects(
         () => client.list("conversations", "mailbox=123&page=2"),
         /"mailbox".*"page"/
@@ -728,8 +737,8 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           client.list(
             "customers",
             new URLSearchParams({ query: "firstName:John" }),
-            "",
-            ""
+            undefined,
+            undefined
           ),
         /"query".*search\("customers"/
       );

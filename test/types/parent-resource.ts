@@ -7,13 +7,32 @@ declare const id: string | number;
 declare const maybeParent: string | undefined;
 declare const maybeId: number | undefined;
 
-// Both arguments can be omitted or supplied as matching placeholders.
+// Only omitted or undefined parent arguments select a top-level resource.
 client.create("customers", {});
 client.delete("customers", 7, undefined, undefined);
-client.updatePut("customers", 7, {}, "", "");
+client.updatePut("customers", 7, {});
 client.updatePatch("customers", 7, {}, undefined, undefined);
-client.list<Customer>("customers", { email: "alex@example.com" }, "", "");
+client.list<Customer>("customers", { email: "alex@example.com" });
 client.listPage("customers", undefined, undefined, undefined);
+client.listAll<Customer>("customers", undefined, undefined, undefined, { maxPages: 1 });
+
+// @ts-expect-error Empty strings cannot select a top-level create.
+client.create("customers", {}, "", "");
+// @ts-expect-error Empty strings cannot select a top-level PUT.
+client.updatePut("customers", 7, {}, "", "");
+// @ts-expect-error Empty strings cannot select a top-level PATCH.
+client.updatePatch("customers", 7, {}, "", "");
+// @ts-expect-error Empty strings cannot select a top-level deletion.
+client.delete("customers", 7, "", "");
+// @ts-expect-error Both parent arguments must be omitted or valid.
+client.list("customers", undefined, "", "");
+// @ts-expect-error An explicit item type does not allow an empty parent pair.
+client.list<Customer>("customers", { email: "alex@example.com" }, "", "");
+// @ts-expect-error Empty strings cannot select a top-level page.
+client.listPage("customers", null, "", "");
+// @ts-expect-error Empty strings cannot select a top-level list.
+client.listAll("customers", undefined, "", "");
+// @ts-expect-error Pagination options require undefined for an absent parent.
 client.listAll<Customer>("customers", undefined, "", "", { maxPages: 1 });
 
 // Keep dynamic resource names and opaque IDs usable for extensions.
@@ -90,7 +109,7 @@ client.delete("customers", 7, null, null);
 client.listAll("customers", null, null, null, { maxPages: 1 });
 // @ts-expect-error A resource ID is required for a customer email.
 client.delete("emails", undefined, "customers", 12);
-// @ts-expect-error The empty placeholders must match.
+// @ts-expect-error An empty parent name is invalid even with an undefined ID.
 client.create("customers", {}, "", undefined);
 
 // @ts-expect-error List calls cannot discard a parent name.
@@ -107,7 +126,7 @@ client.listPage("threads", undefined, "conversations", "");
 client.listAll("customers", undefined, "", 7);
 // @ts-expect-error The nested route still needs its ID without pagination options.
 client.listAll("customers", undefined, "organizations", "");
-// @ts-expect-error Empty placeholders cannot enable v2 parameters.
-client.listAll("customers", { page: 1 }, "", "");
-// @ts-expect-error Empty placeholders keep the top-level v3 filters.
-client.listAll("customers", { page: 1 }, "", "", { maxPages: 1 });
+// @ts-expect-error Explicitly undefined parents still use v3 filters.
+client.listAll("customers", { page: 1 }, undefined, undefined);
+// @ts-expect-error Pagination options cannot enable v2 parameters.
+client.listAll("customers", { page: 1 }, undefined, undefined, { maxPages: 1 });

@@ -304,10 +304,16 @@ await client.list("customers", undefined, "organizations", 7); // /v2/organizati
 await client.delete("emails", 7, "customers", 12);             // /v2/customers/12/emails/7
 ```
 
-For top-level calls, `undefined, undefined` and the legacy pair `"", ""` are valid placeholders.
-Use `undefined, undefined` to reach the fifth argument of `listAll()`. Passing `null, null`, mixing
-the placeholders or supplying an ID alone raises `UNSUPPORTED_PARAMETER` on `parentResource`. A parent name
-without a valid ID raises `INVALID_RESOURCE_ID` on `parentResourceId`.
+**Breaking change since 3.0.0-rc5** — Replace the legacy parent pair `"", ""` by omitting both
+arguments. To pass pagination options to `listAll()`, use `undefined` for both parent arguments.
+
+```js
+await client.listAll("customers", undefined, undefined, undefined, { maxPages: 2 });
+```
+
+Passing `"", ""`, `null, null` or an ID without a parent name raises `UNSUPPORTED_PARAMETER` on
+`parentResource`. A parent name without a valid ID raises `INVALID_RESOURCE_ID` on `parentResourceId`.
+The [routes without a final item ID](#resource-ids) still accept `""` for `resourceId`.
 
 With strict null checks, TypeScript checks that the arguments are paired. It can also reject
 empty string literals when it infers the parent arguments. Strings from variables and calls
