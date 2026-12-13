@@ -59,10 +59,10 @@ export type SuccessCallback<T> = (result: T) => void;
 
 export type SearchResource = "conversations" | "customers";
 
+export type CreateConversationStatus = "active" | "pending" | "closed";
+
 export type ConversationStatus =
-  | "active"
-  | "pending"
-  | "closed"
+  | CreateConversationStatus
   | "spam"
   | "open"
   | "all";
@@ -240,6 +240,90 @@ export interface ReplyPayload {
   bcc?: string[];
   attachments?: ThreadAttachment[];
   [key: string]: any;
+}
+
+/** Help Scout looks up the customer by ID first, then by email if no ID is given. */
+export type ConversationCustomer = (
+  | { id: number; email?: string }
+  | { email: string; id?: number }
+) & {
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  photoUrl?: string;
+  jobTitle?: string;
+  photoType?:
+    | "unknown"
+    | "gravatar"
+    | "twitter"
+    | "facebook"
+    | "googleprofile"
+    | "googleplus"
+    | "linkedin"
+    | "instagram";
+  background?: string;
+  location?: string;
+  /** @deprecated Use organizationId instead. */
+  organization?: string;
+  organizationId?: number;
+  gender?: "male" | "female" | "unknown";
+  age?: string;
+  conversationCount?: number;
+};
+
+export interface ConversationCustomField {
+  id: number;
+  value: string;
+}
+
+// Pick named fields to leave the standalone helpers' open index signatures out.
+type ThreadContent = Pick<
+  ReplyPayload,
+  "text" | "attachments" | "imported" | "createdAt"
+>;
+type ThreadOptions = Pick<ReplyPayload, "cc" | "bcc" | "draft"> &
+  Pick<AddNoteOptions, "user" | "status"> & {
+    customer: ConversationCustomer;
+    assignTo?: number | null;
+  };
+
+// Forbid incompatible options even when the thread comes from a variable or spread.
+type ThreadVariant<Kind extends string, Allowed extends keyof ThreadOptions> =
+  ThreadContent & { type: Kind } & Pick<ThreadOptions, Allowed> & {
+    [Key in Exclude<keyof ThreadOptions, Allowed>]?: never;
+  };
+
+export type CreateConversationThread =
+  | ThreadVariant<"customer", "customer" | "cc" | "bcc">
+  | ThreadVariant<"reply", keyof ThreadOptions>
+  | ThreadVariant<"note", "user" | "status">
+  | ThreadVariant<"chat", "customer">
+  | ThreadVariant<"phone", "customer" | "draft">;
+
+export type CreateThreadType = CreateConversationThread["type"];
+
+/** Request body for POST /v2/conversations. */
+export interface CreateConversationPayload {
+  subject: string;
+  customer: ConversationCustomer;
+  mailboxId: number;
+  type: "email" | "chat" | "phone";
+  status: CreateConversationStatus;
+  /**
+   * Help Scout accepts 1 to 100 threads and requires at least one non-note thread, in any position.
+   * A plain array, so that threads built at run time need no cast: Help Scout rejects an empty one.
+   */
+  threads: CreateConversationThread[];
+  /** Omit to use inbox settings, or pass null to leave the conversation unassigned. */
+  assignTo?: number | null;
+  user?: number;
+  autoReply?: boolean;
+  imported?: boolean;
+  createdAt?: string;
+  /** ISO 8601 timestamp for imported conversations. */
+  closedAt?: string;
+  tags?: string[];
+  fields?: ConversationCustomField[];
 }
 
 /** Stable identifiers for input checks performed locally by the SDK. */

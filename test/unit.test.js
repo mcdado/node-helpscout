@@ -1200,6 +1200,80 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       assert.strictEqual(apiRequests.length, 0);
     });
 
+    describe("createConversation()", function () {
+      const customer = { email: "customer@example.com" };
+      const payload = {
+        subject: "Delivery question",
+        mailboxId: 42,
+        type: "email",
+        status: "pending",
+        customer,
+        threads: [{ type: "customer", customer, text: "When will it arrive?" }],
+      };
+
+      it("posts the payload unchanged to v2 and returns the conversation Resource-ID", async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) =>
+          createMockResponse(config, { threadIds: [101, 102] }, 201, {
+            "Resource-ID": "700",
+          })
+        );
+        const conversation = {
+          ...payload,
+          assignTo: null,
+          autoReply: false,
+          tags: ["delivery"],
+          fields: [{ id: 8, value: "standard" }],
+          threads: [
+            ...payload.threads,
+            {
+              type: "note",
+              text: "Check the delivery date",
+              attachments: [
+                { fileName: "order.txt", mimeType: "text/plain", data: "MTIz" },
+              ],
+            },
+          ],
+        };
+
+        assert.strictEqual(await client.createConversation(conversation), 700);
+        assert.strictEqual(apiRequests.length, 1);
+        assert.strictEqual(apiRequests[0].method, "POST");
+        assert.strictEqual(
+          apiRequests[0].fullUrl,
+          "https://api.helpscout.net/v2/conversations"
+        );
+        assert.deepStrictEqual(apiRequests[0].data, conversation);
+      });
+
+      it("returns undefined without replaying a successful POST when Resource-ID is absent, blank or not a positive integer", async function () {
+        for (const headers of [
+          {},
+          { "resource-id": " " },
+          { "resource-id": "abc" },
+          { "resource-id": "0" },
+          { "resource-id": "9007199254740993" },
+        ]) {
+          const { client, apiRequests } = setupMockClient(async (_req, config) =>
+            createMockResponse(config, { threadIds: [101] }, 201, headers)
+          );
+          assert.strictEqual(await client.createConversation(payload), undefined);
+          assert.strictEqual(apiRequests.length, 1);
+          assert.deepStrictEqual(apiRequests[0].data, payload);
+        }
+      });
+
+      it("propagates API errors without retrying a failed POST on 503", async function () {
+        const { client, apiRequests } = setupMockClient(async (_req, config) => {
+          throw createAxiosHttpError(config, 503);
+        });
+        await assert.rejects(
+          () => client.createConversation(payload),
+          (err) => err instanceof HelpScoutApiError && err.status === 503
+        );
+        assert.strictEqual(apiRequests.length, 1);
+      });
+    });
+
     it("addNoteToConversation() forwards optional note fields alongside text", async function () {
       const { client, apiRequests } = setupMockClient(async (_req, config) =>
         createMockResponse(config, {}, 201, { "resource-id": "701" })

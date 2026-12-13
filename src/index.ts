@@ -97,6 +97,10 @@ function normalizeSegment(segment: string): string {
   return segment.replace(/^\/+|\/+$/g, "");
 }
 
+function isNumericId(id: unknown): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+
 function getLastSegment(path: string): string {
   const parts = path.split("/");
   return parts[parts.length - 1] || path;
@@ -974,7 +978,22 @@ class HelpScoutClient {
       data
     );
 
-    return resourceRes.headers["resource-id"];
+    return getHeaderCaseInsensitive(resourceRes.headers, "resource-id");
+  }
+
+  /**
+   * Returns the Resource-ID header as a number, like the IDs on conversation reads,
+   * or undefined if it is missing, blank or not a positive integer.
+   */
+  async createConversation(
+    payload: HelpScoutClient.CreateConversationPayload
+  ): Promise<number | undefined> {
+    const resourceId = await this.create("conversations", payload);
+    if (typeof resourceId !== "string" || !/^[1-9]\d*$/.test(resourceId.trim())) {
+      return undefined;
+    }
+    const id = Number(resourceId.trim());
+    return isNumericId(id) ? id : undefined;
   }
 
   async listPage<T = any>(
@@ -1426,6 +1445,7 @@ namespace HelpScoutClient {
   export type SuccessCallback<T> = Types.SuccessCallback<T>;
   export type SearchResource = Types.SearchResource;
   export type ConversationStatus = Types.ConversationStatus;
+  export type CreateConversationStatus = Types.CreateConversationStatus;
   export type ThreadStatus = Types.ThreadStatus;
   export type ConversationSortField = Types.ConversationSortField;
   export type SortOrder = Types.SortOrder;
@@ -1447,6 +1467,11 @@ namespace HelpScoutClient {
   export type AddNoteOptions = Types.AddNoteOptions;
   export type ReplyCustomer = Types.ReplyCustomer;
   export type ReplyPayload = Types.ReplyPayload;
+  export type ConversationCustomer = Types.ConversationCustomer;
+  export type ConversationCustomField = Types.ConversationCustomField;
+  export type CreateThreadType = Types.CreateThreadType;
+  export type CreateConversationThread = Types.CreateConversationThread;
+  export type CreateConversationPayload = Types.CreateConversationPayload;
   export type HelpScoutValidationErrorCode = Types.HelpScoutValidationErrorCode;
   export type HelpScoutApiErrorDetail = Types.HelpScoutApiErrorDetail;
   export type HelpScoutApiErrorResponse = Types.HelpScoutApiErrorResponse;
@@ -1467,6 +1492,7 @@ export type {
   SuccessCallback,
   SearchResource,
   ConversationStatus,
+  CreateConversationStatus,
   ThreadStatus,
   ConversationSortField,
   SortOrder,
@@ -1487,6 +1513,11 @@ export type {
   AddNoteOptions,
   ReplyCustomer,
   ReplyPayload,
+  ConversationCustomer,
+  ConversationCustomField,
+  CreateThreadType,
+  CreateConversationThread,
+  CreateConversationPayload,
   HelpScoutValidationErrorCode,
   HelpScoutApiErrorDetail,
   HelpScoutApiErrorResponse,
