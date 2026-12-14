@@ -1,5 +1,3 @@
-/* eslint-env mocha */
-
 const assert = require("assert");
 const util = require("util");
 const axios = require("axios");
@@ -3739,8 +3737,9 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
       });
 
       for (const adapter of ["http", "fetch"]) {
-        it(`ignores repeated Resource-ID headers with the ${adapter} adapter`, async function () {
-          if (adapter === "fetch" && typeof fetch !== "function") this.skip();
+        const skipAdapter = adapter === "fetch" && typeof fetch !== "function";
+
+        it.skipIf(skipAdapter)(`ignores repeated Resource-ID headers with the ${adapter} adapter`, async function () {
           client.httpClient.defaults.adapter = adapter;
           createdHeaders = {
             "Resource-ID": ["701", "702"],
@@ -3755,8 +3754,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
           assert.strictEqual(await client.create("conversations", {}), "00701");
         });
 
-        it(`keeps only embed=threads from v3 request params on a real ${adapter} redirect`, async function () {
-          if (adapter === "fetch" && typeof fetch !== "function") this.skip();
+        it.skipIf(skipAdapter)(`keeps only embed=threads from v3 request params on a real ${adapter} redirect`, async function () {
           client.httpClient.defaults.adapter = adapter;
           const first = "/v3/conversations/111?embed=threads&other=omit";
           redirects.set(first, { status: 301, location: "222" });
@@ -3839,8 +3837,7 @@ describe("Unit Tests — HelpScoutClient v3 Migration", function () {
         assert.ok(!apiHits.some((hit) => hit.url === "/v2/landing"));
       });
 
-      it("keeps redirects manual when using the Node fetch adapter", async function () {
-        if (typeof fetch !== "function") this.skip();
+      it.skipIf(typeof fetch !== "function")("keeps redirects manual when using the Node fetch adapter", async function () {
         await client.authenticate();
         redirects.set("/v2/moved", { status: 302, location: foreignBase });
         await assert.rejects(

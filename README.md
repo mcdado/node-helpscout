@@ -240,6 +240,9 @@ and all `POST` / `PUT` / `PATCH` / `DELETE` mutations — continue using `/v2/`.
 
 ## Testing
 
+Use Node.js 22.12+ on the 22.x line or Node.js 24 to run Vitest 5. The release workflow checks
+both versions before publishing once from Node.js 24.
+
 The offline suite checks the public TypeScript declarations and runs the unit tests without Help Scout credentials.
 It builds the package first, so both checks use the current sources.
 
@@ -249,7 +252,8 @@ $ npm run test:unit
 
 To check the declarations alone, run `npm run test:types`. It also builds first.
 
-The integration suite uses the live Help Scout API.
+The integration suite uses the live Help Scout API and creates, updates and deletes records.
+Use a test account for `npm run test:integration` and `npm test`.
 
 **Step 1:** Create a file called `.env` in the root directory of this project and add `HELPSCOUT_CLIENT_ID` and
 `HELPSCOUT_CLIENT_SECRET` to provide your Client Id and Secret obtained above.

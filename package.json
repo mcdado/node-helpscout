@@ -13,11 +13,11 @@
   "scripts": {
     "build": "tsc",
     "prepublishOnly": "npm run build",
-    "test": "npm run test:types && mocha",
-    "test:unit": "npm run test:types && mocha test/unit.test.js",
+    "test": "npm run test:types && vitest run --globals",
+    "test:unit": "npm run test:types && vitest run --globals test/unit.test.js",
     "pretest:types": "npm run build",
     "test:types": "tsc -p test/tsconfig.json",
-    "test:integration": "mocha test/index.js"
+    "test:integration": "vitest run --globals test/integration.test.js"
   },
   "repository": {
     "type": "git",
@@ -38,8 +38,8 @@
   "homepage": "https://github.com/mcdado/node-helpscout#readme",
   "devDependencies": {
     "dotenv": "^16.4.7",
-    "mocha": "^11.1.0",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "axios": "^1.22.0"

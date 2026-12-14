@@ -1,5 +1,3 @@
-/* eslint-env mocha */
-
 require("dotenv").config();
 const assert = require("assert");
 
@@ -55,7 +53,7 @@ const conversation = {
 
 let instance;
 
-before(async function () {
+beforeAll(async function () {
   instance = new HelpScoutClient({
     clientId: clientId,
     clientSecret: clientSecret,
