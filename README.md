@@ -19,30 +19,26 @@ _It's an open-source act of love to get to the fun part of writing code faster._
 
 ## Installation
 
-This README covers v3. To try the current release candidate, install the `next` tag.
-
-```sh
-$ npm install node-helpscout@next
-```
-
-Version `3.0.0-rc6` adds v3 support for `system-users` and stricter TypeScript checks for conversation
-and customer filters. [`create()`](#create), `addNoteToConversation()` and `addReplyToConversation()`
-now declare `Promise<string | undefined>`.
-
-**Upgrading from rc5** — For top-level requests, omit the [parent arguments](#parent-resources)
-or pass `undefined, undefined`. The client now rejects `"", ""` before authentication.
-
-In `3.0.0-rc5`, [`createConversation()`](#createconversation) reads the conversation ID from `Location`
-when a `201 Created` response lacks a usable `Resource-ID`. This requires no extra request.
-
-Version `3.0.0-rc4` added typed helpers for creating, reading and updating conversations, resolving
-merged IDs, listing threads and uploading attachments.
-
-To install the stable release, use the default tag.
-
 ```sh
 $ npm install node-helpscout
 ```
+
+## Upgrading from 2.x to 3.0
+
+Version 3.0.0 uses [Help Scout API v3](#api-v3-endpoint-routing) to list and search conversations
+and customers, fetch conversations and their threads, and read system users. Authentication and writes
+still use v2. New [typed helpers](#business-helpers) let you create and update conversations, resolve
+merged IDs and work with attachments.
+
+| In 2.x | How to upgrade |
+| --- | --- |
+| [List filters](#notable-v2--v3-parameter-changes) | For conversations, rename `mailbox` to `inboxId` and `assigned_to` to `assignedId`. Replace `folder` with a view, status or inbox filter. Remove `mailbox` from customer lists. |
+| `query` on conversation or customer lists | Pass the expression to [`search()`](#search-searchpage-and-searchall), for example `client.search("conversations", "status:active")`. |
+| `page` on conversation or customer lists | Use `listPage()` and `fetchNextPage()` to follow cursors, or `listAll()` to collect all pages. |
+| Empty or incomplete [parent arguments](#parent-resources) | Omit both for top-level requests. For nested requests, pass the name and a valid [resource ID](#resource-ids). |
+| IDs from [`create()`](#create) or `addNoteToConversation()` | Expect a string or `undefined`. [`createConversation()`](#createconversation) also checks `Location` and returns a number or `undefined`. |
+| `AxiosError` checks for HTTP responses | Catch [`HelpScoutApiError`](#error-handling) and read `.status`. Check `HelpScoutValidationError.code` for invalid input. Transport failures still propagate separately. |
+| Custom API URLs or retry logic | Set [`baseUrl` and `baseUrlV3`](#client-options) on the client to allow those origins. The defaults are a 30-second timeout and up to three retries for eligible failures. |
 
 ## Initialization
 
@@ -68,7 +64,7 @@ const client = new HelpScoutClient({
 });
 ```
 
-Or with TypeScript / ES modules:
+When compiling TypeScript to CommonJS, import the client directly.
 
 ```ts
 import HelpScoutClient, {
@@ -84,6 +80,13 @@ const client = new HelpScoutClient({
   clientId: process.env.HELPSCOUT_CLIENT_ID!,
   clientSecret: process.env.HELPSCOUT_CLIENT_SECRET!,
 });
+```
+
+In native Node.js ES modules, the default import is the CommonJS exports object.
+
+```js
+import helpScout from "node-helpscout";
+const { default: HelpScoutClient, HelpScoutApiError, HelpScoutValidationError } = helpScout;
 ```
 
 ### Client Options
@@ -321,8 +324,8 @@ await client.list("customers", undefined, "organizations", 7); // /v2/organizati
 await client.delete("emails", 7, "customers", 12);             // /v2/customers/12/emails/7
 ```
 
-**Breaking change in 3.0.0-rc6** — Replace the legacy parent pair `"", ""` by omitting both
-arguments. To pass pagination options to `listAll()`, use `undefined` for both parent arguments.
+If you previously passed `"", ""`, omit both arguments. To pass pagination options to
+`listAll()`, use `undefined` for both parent arguments.
 
 ```js
 await client.listAll("customers", undefined, undefined, undefined, { maxPages: 2 });
@@ -1055,11 +1058,8 @@ await client.sendApiRequest(method, url, data, params, requestOptions);
 
 **requestOptions:** Optional `{ version?: "v2" | "v3", timeout?: number }`
 
-> **Changed in 3.0.0-rc3** — `requestOptions.baseUrl` is no longer accepted and is rejected with
-> `UNSUPPORTED_PARAMETER`. Requests to an origin other than `baseUrl` / `baseUrlV3` now fail with
-> `FOREIGN_ORIGIN` instead of being sent with the Bearer token. Use `version` for the v2/v3 base
-> path, an absolute URL on the configured origin, or configure `baseUrl` / `baseUrlV3` in the
-> constructor.
+> Set `baseUrl` and `baseUrlV3` in the constructor. Passing `requestOptions.baseUrl` raises
+> `UNSUPPORTED_PARAMETER`. Use `version` to select the base path for a relative URL.
 
 ```js
 // Custom relative v3 call without manually prepending client.options.baseUrlV3
